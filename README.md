@@ -56,7 +56,6 @@ The paths below are the marketplace folders.
 | `compact` | `extensions/compact.py` | Summarises the history into a new session when the context reaches a threshold (a token count or a fraction of the model's window), also in the middle of a long turn; adds `/compact`. Exchanges kept, summary prompt, model, reasoning effort and toasts are settings; `auto` false leaves only `/compact`. |
 | `creator` | `extensions/creator.py` | Has the model create extensions, tools, widgets and themes: 2.3 skeletons (settings with schema, titles, keys), the API source and conventions, validation with a lint for API and tags, version bumps, removal, a catalogue row for publishing, and `/create <kind> <name> [description]`. |
 | `crystallize` | `extensions/crystallize.py` | Turns commands the model runs again and again into tools, and the calls you deny into `AGENTS.md` rules (`/crystallize`); thresholds, rules file and wording are settings; the generated tools ask before they run (allow them in `permissions.allow` to skip). |
-| `help_overlay` | `extensions/help_overlay.py` | `/keys` (alias `/shortcuts`) lists the live key bindings and every slash command, with an optional filter. |
 | `ledger` | `extensions/ledger.py` | A sidebar panel of the heaviest tool results in the context, flagging stale reads; `/prune` drops the ones you pick and continues in a new session. |
 | `lenses` | `extensions/lenses.py` | Shortens long `bash` output (passing Python test lines, repeated lines, head and tail) and keeps the full text in `.minimal/outputs/`; limits, your own `rules`, saved folder and notes are settings, and `/lenses on\|off` or a key switch it. |
 | `lsp` | `extensions/lsp.py` | The tool `lsp(action, path, line, column)`: diagnostics, definition, references, hover and a symbol outline from a language server (pyright, typescript-language-server, gopls, rust-analyzer, or your own), and the file's new errors appended to every `edit`/`write` result within a time budget (never blocks or fails the edit). Servers start on first use, one per language and project root; severity, limits and timeouts are settings. |
@@ -157,6 +156,7 @@ Items that were merged into another or dropped stay here for one release as tomb
 | `themes/github_light` | `themes/github_light.py` | merged into themes/github, install it with /ext |
 | `themes/dark` | `themes/dark.py` | merged into themes/classic, install it with /ext |
 | `themes/light` | `themes/light.py` | merged into themes/classic, install it with /ext |
+| `help_overlay` | `extensions/help_overlay.py` | `/help` lists key bindings since minimal 0.11 |
 
 ## Writing an item
 

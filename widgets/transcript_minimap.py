@@ -1,14 +1,13 @@
-"""Transcript minimap: one coloured cell per transcript block; click a cell to scroll to it."""
+"""Transcript minimap: one coloured cell per message of the conversation; click a cell to scroll to it."""
 
 import re
 
 from minimal.api import WIDGET_AREAS
 from textual.content import Content
-from textual.css.query import NoMatches
 from textual.widgets import Static
 
-__version__ = "1.7"
-__api__ = "2.3"
+__version__ = "2.0"
+__api__ = "2.4"
 __tags__ = ["ui"]
 
 DEFAULT_COLORS = {
@@ -22,7 +21,8 @@ DEFAULT_COLORS = {
     "output": "$muted",
     "other": "$dim",
 }
-"""Colour of each kind of transcript block: a ``$theme_variable`` or ``#rrggbb``."""
+"""Colour of each kind of message: a ``$theme_variable`` or ``#rrggbb``. ``error`` and ``output`` are no longer drawn (the map
+follows the messages, not the blocks) but stay valid so saved settings still load."""
 
 DEFAULTS = {
     "enabled": True,
@@ -42,9 +42,9 @@ SCHEMA = {
     "order": {"description": "Position among the widgets of the area (lower first)."},
     "cols": {"description": "Cells per row; each cell is two columns wide.", "min": 1, "max": 40},
     "glyph": {"description": "One character drawn for each block."},
-    "max_rows": {"description": "Most rows drawn, the newest blocks (0: no limit, the map grows with the session).", "min": 0},
+    "max_rows": {"description": "Most rows drawn, the newest messages (0: no limit, the map grows with the session).", "min": 0},
     "colors": {
-        "description": "Colour by block kind: user, assistant, tool_ok, tool_error, tool_pending, tool, error, "
+        "description": "Colour by message kind: user, assistant, tool_ok, tool_error, tool_pending, tool, error, "
         "output, other. Each is $theme_variable or #rrggbb; missing kinds keep the default."
     },
 }
@@ -64,24 +64,24 @@ def merge_colors(user: dict) -> dict[str, str]:
     return colors
 
 
-def kind(block) -> str:
-    """The kind of a transcript block, from the CSS classes documented as stable."""
-    if block.has_class("user"):
+def kind(message: dict, last: bool = False) -> str:
+    """The kind of a message: a user's text, an assistant's reply, or a turn of tool calls.
+
+    A message of tool results is ``tool_error`` if any failed, else ``tool_ok``; an assistant message with calls and no
+    text is ``tool``, or ``tool_pending`` while it is the last message (the calls have no results yet).
+    """
+    content = message.get("content")
+    parts = [p for p in content if isinstance(p, dict)] if isinstance(content, list) else []
+    role = message.get("role")
+    if role == "user":
+        results = [p for p in parts if p.get("type") == "tool_result"]
+        if results:
+            return "tool_error" if any(p.get("is_error") for p in results) else "tool_ok"
         return "user"
-    if block.has_class("tool"):
-        if block.has_class("-error"):
-            return "tool_error"
-        if block.has_class("-pending"):
-            return "tool_pending"
-        if block.has_class("-success"):
-            return "tool_ok"
-        return "tool"
-    if block.has_class("assistant"):
+    if role == "assistant":
+        if any(p.get("type") == "tool_use" for p in parts) and not any(p.get("type") == "text" and p.get("text") for p in parts):
+            return "tool_pending" if last else "tool"
         return "assistant"
-    if block.has_class("error"):
-        return "error"
-    if block.has_class("output"):
-        return "output"
     return "other"
 
 
@@ -102,38 +102,36 @@ class TranscriptMinimap(Static):
         self.kind_colors = merge_colors(settings["colors"])
         self.cell = settings["glyph"] + " "
         self.display = False
+        self.ctx = None
+        self._count = 0
         self._kinds: list[str] | None = None
         self._first = 0
 
-    def _blocks(self):
-        try:
-            transcript = self.app.query_one("#transcript")
-        except NoMatches:
-            return None, []
-        return transcript, list(transcript.children)[1:]
-
     def refresh_state(self, ctx):
-        self._draw()
+        self._draw(ctx)
 
     def refresh_live(self, ctx, event):
-        self.call_after_refresh(self._draw)
+        self._draw(ctx)
 
-    def _draw(self):
-        _, blocks = self._blocks()
-        if not blocks:
+    def _draw(self, ctx):
+        self.ctx = ctx
+        messages = list(ctx.messages)
+        if not messages:
             self._kinds = None
+            self._count = 0
             self.display = False
             return
-        kinds = [kind(b) for b in blocks]
+        kinds = [kind(m, i == len(messages) - 1) for i, m in enumerate(messages)]
         if kinds == self._kinds:
             return
         self._kinds = kinds
+        self._count = len(kinds)
         cols = self.settings["cols"]
         rows = self.settings["max_rows"]
-        # With a row limit, the first block drawn starts a row, so the cells keep their columns as the session grows.
-        self._first = -(-max(0, len(blocks) - rows * cols) // cols) * cols if rows else 0
+        # With a row limit, the first message drawn starts a row, so the cells keep their columns as the session grows.
+        self._first = -(-max(0, len(kinds) - rows * cols) // cols) * cols if rows else 0
         shown = kinds[self._first :]
-        lines = [Content.assemble((f"{len(blocks)} blocks", "$dim"))]
+        lines = [Content.assemble((f"{len(kinds)} messages", "$dim"))]
         for start in range(0, len(shown), cols):
             lines.append(Content.assemble(*((self.cell, self.kind_colors[k]) for k in shown[start : start + cols])))
         self.update(Content("\n").join(lines))
@@ -141,12 +139,11 @@ class TranscriptMinimap(Static):
 
     def on_click(self, event):
         off = event.get_content_offset(self)
-        if off is None or off.y == 0:
+        if off is None or off.y == 0 or self.ctx is None:
             return
-        transcript, blocks = self._blocks()
         i = self._first + (off.y - 1) * self.settings["cols"] + off.x // len(self.cell)
-        if transcript is not None and 0 <= i < len(blocks):
-            transcript.scroll_to_widget(blocks[i], top=True)
+        if 0 <= i < self._count:
+            self.ctx.transcript.scroll_to(i)
 
 
 def register(minimal):

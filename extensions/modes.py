@@ -12,7 +12,7 @@ how much of the plan the question shows.
 Install it with ``/ext``.
 """
 
-__version__ = "1.3"
+__version__ = "1.4"
 __api__ = "2.3"
 __tags__ = ["workflow", "safety"]
 
@@ -33,9 +33,8 @@ APPROVED = "The plan is approved. Execute it."
 NO_MODE = ("", "off", "none")
 CHOICES = ("plan", "build", *NO_MODE)
 NUMBERED_STEP = re.compile(r"^\s{0,3}\d+[.)]\s+\S", re.MULTILINE)
-PLAN_BLOCKED = ("ast_grep_rewrite", "docker_compose")
-"""Tools that change things but decide per call whether to ask (``confirm`` is a function), which ``read_only`` does
-not block, so plan mode names them (a mode may name tools that are not installed)."""
+GATE_JOIN = 0.2
+"""Seconds ``on_dispose`` waits for a plan gate that is still asking."""
 MIN_STEPS = 2
 PREVIEW_CHARS = 1500
 
@@ -94,12 +93,13 @@ def register(minimal):
         },
     )
     gate_open = threading.Lock()
+    closed = threading.Event()
+    gates = []
 
     minimal.register_mode(
         "plan",
         description="investigate and propose a numbered plan; nothing is changed",
         read_only=True,
-        exclude_tools=PLAN_BLOCKED,
         system_note=settings["plan_note"],
     )
     minimal.register_mode(
@@ -108,10 +108,35 @@ def register(minimal):
         system_note=settings["build_note"],
     )
 
+    @minimal.on("tool_call")
+    def refuse_in_plan_mode(event):
+        # ``read_only`` mode blocks the tools that always ask; a tool that decides per call (``read_only`` and
+        # ``confirm`` are functions) is let through by it, so plan mode vetoes the calls that are not read-only.
+        ctx = event["ctx"]
+        if ctx.mode != "plan":
+            return None
+        tool = ctx.tools.get(event["name"])
+        check = getattr(tool, "read_only", None)
+        if not callable(check):
+            return None
+        try:
+            if check(event["input"], ctx):
+                return None
+        except Exception:  # fail closed: a call whose effect cannot be told is refused
+            pass
+        return {
+            "block": True,
+            "reason": f"{event['name']} is blocked in plan mode: this call changes things; "
+            "only the user can change the mode (/mode build).",
+        }
+
     def gate(ctx, plan_text):
         """Ask whether to approve the plan; runs in a thread of its own, holding ``gate_open``."""
         try:
-            if ctx.ui.ask(f"Approve this plan and start building?\n\n{plan_text.strip()[: settings['preview_chars']]}"):
+            approved = ctx.ui.ask(f"Approve this plan and start building?\n\n{plan_text.strip()[: settings['preview_chars']]}")
+            if closed.is_set():  # the extension was reloaded or disposed while the question was open
+                return
+            if approved:
                 if ctx.mode == "build" and settings["approve_message"]:
                     ctx.queue_user_message(settings["approve_message"])
             elif ctx.mode == "build":
@@ -135,12 +160,21 @@ def register(minimal):
                 return
             try:
                 # Shift+Tab fires this on the UI thread, where a question would block the interface: ask elsewhere.
-                threading.Thread(target=gate, args=(ctx, plan_text), name="modes-gate", daemon=True).start()
+                thread = threading.Thread(target=gate, args=(ctx, plan_text), name="modes-gate", daemon=True)
+                gates[:] = [t for t in gates if t.is_alive()]
+                gates.append(thread)
+                thread.start()
             except BaseException:
                 gate_open.release()
                 raise
         except Exception as exc:
             event["ctx"].notify(f"modes: the plan gate failed ({exc}); switch modes with /mode.", "warning")
+
+    @minimal.on_dispose
+    def stop_gate():
+        closed.set()
+        for thread in gates:
+            thread.join(GATE_JOIN)
 
     @minimal.on("session_start")
     def start(event):

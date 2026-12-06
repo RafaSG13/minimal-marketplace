@@ -60,16 +60,23 @@ class ModesTest(ItemTest):
 
 
 class PlanModeTest(ModesTest):
-    def test_plan_hides_the_tools_that_decide_per_call_whether_to_ask_but_keeps_the_read_ones(self):
-        app = self.app([text_reply("a"), text_reply("b")], extra=("ast_grep", "docker"))
+    def test_the_item_names_no_tool_of_the_marketplace(self):
+        app = self.app([text_reply("a")], extra=("ast_grep", "docker"))
+        self.assertEqual(app.context.mode_info("plan").exclude_tools, ())
+
+    def test_a_read_only_call_to_a_per_call_tool_runs_in_plan_mode_and_a_changing_one_is_refused(self):
+        self.fake_bin("ast-grep", '#!/bin/sh\necho match\n')
+        app = self.app(
+            [
+                tool_reply("ast_grep_rewrite", {"pattern": "a($X)", "rewrite": "b($X)"}, "p"),
+                text_reply("previewed"),
+            ],
+            extra=("ast_grep",),
+        )
         app.context.set_mode("plan")
-        self.run_turn(app, "look")
-        plan = self.offered(app)
-        self.assertTrue({"ast_grep_rewrite", "docker_compose", "docker_exec", "docker_container"}.isdisjoint(plan), plan)
-        self.assertLessEqual({"ast_grep_search", "docker_ps", "docker_logs"}, plan)
-        app.context.set_mode("build")
-        self.run_turn(app, "now do it")
-        self.assertLessEqual({"ast_grep_rewrite", "docker_compose", "docker_exec"}, self.offered(app))
+        self.run_turn(app, "preview")
+        result = app.messages[-2]["content"][0]
+        self.assertFalse(result.get("is_error"), result)
 
     def test_a_call_to_such_a_tool_in_plan_mode_is_refused_and_nothing_runs(self):
         log = self.tmp / "ast.log"
@@ -94,9 +101,6 @@ class PlanModeTest(ModesTest):
         self.assertEqual((errors, app.extension_problems), ([], []))
         self.assertEqual(list(app.context.modes()), ["plan", "build"])
         self.assertEqual(app.mode, "plan")
-        self.assertIn("ast_grep_rewrite", app.context.mode_info("plan").exclude_tools)
-        self.run_turn(app, "look")
-        self.assertNotIn("ast_grep_rewrite", self.offered(app))
 
 
 class ModeRestrictionTest(ModesTest):
@@ -263,6 +267,26 @@ class GateAndDefaultTest(ModesTest):
         app.context.set_mode(None)  # leaving plan for no mode
         self.wait_for_gate()
         self.frontend.ask.assert_not_called()
+        self.assertEqual(list(app.queued), [])
+
+    def test_disposing_the_extension_while_the_question_is_open_drops_the_answer(self):
+        release = threading.Event()
+        asked = threading.Event()
+
+        def slow_ask(question):
+            asked.set()
+            release.wait(GATE_WAIT)
+            return True
+
+        app = self.app()
+        self.frontend.ask.side_effect = slow_ask
+        self.propose_plan(app)
+        app.context.set_mode("plan")
+        app.context.set_mode("build")
+        self.assertTrue(asked.wait(GATE_WAIT))
+        app.registry.dispose()
+        release.set()
+        self.wait_for_gate()
         self.assertEqual(list(app.queued), [])
 
     def test_a_second_switch_while_the_question_is_open_does_not_ask_again(self):

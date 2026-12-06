@@ -1,15 +1,14 @@
-"""Style pack: coloured gutters for messages and tool calls, a bordered composer and a compact or cozy density, all configurable."""
+"""Style pack: coloured gutters for messages and tool calls and a bordered composer, all configurable.
+
+The ``density`` setting is gone: minimal's own ``ui.density`` covers it (a saved ``density`` is reported as an unknown setting: remove it)."""
 
 from __future__ import annotations
 
 from minimal.api import CSS_VARIABLES
 
-__version__ = "2.0"
+__version__ = "3.0"
 __api__ = "2.3"
 __tags__ = ["ui"]
-
-DENSITIES = ("cozy", "compact")
-"""Transcript spacing: "cozy" keeps minimal's padding and gaps, "compact" removes the gaps between blocks."""
 
 GUTTER_STYLES = ("thick", "tall", "heavy", "solid", "wide", "outer", "inner")
 """Textual border types that look right as a one-cell bar on the left edge of a block."""
@@ -88,11 +87,6 @@ def build_css(settings) -> str:
             f"#composer {{ border: {border} ${colors['composer']}; }}",
             f"#composer:focus-within {{ border: {border} ${colors['composer_focus']}; }}",
         ]
-    if settings["density"] == "compact":
-        rules += [
-            ".user, .tool { padding: 0 2; }",
-            ".user, .tool, Markdown.assistant, .output, .error { margin-top: 0; }",
-        ]
     return "\n".join(rules) + "\n"
 
 
@@ -100,7 +94,6 @@ def register(minimal):
     settings = minimal.declare_settings(
         {
             "enabled": True,
-            "density": "cozy",
             "gutters": True,
             "gutter_style": "thick",
             "composer_border": "round",
@@ -109,10 +102,6 @@ def register(minimal):
         },
         {
             "enabled": {"description": "Apply the style pack. False registers no stylesheet."},
-            "density": {
-                "description": "Transcript spacing: cozy keeps minimal's gaps, compact removes the gaps between blocks.",
-                "enum": list(DENSITIES),
-            },
             "gutters": {"description": "Draw a coloured bar on the left of your messages and of tool calls."},
             "gutter_style": {
                 "description": "Textual border type of the gutter bar (thick is a full cell, tall a half cell).",

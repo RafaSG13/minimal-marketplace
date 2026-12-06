@@ -12,6 +12,7 @@ import os
 import stat
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from minimal import config
 from minimal.api import USER_DENIED
@@ -248,6 +249,14 @@ class CrystallizeTest(ItemTest):
         registry.emit("turn_end", {"ctx": ctx, "messages": [], "nested": False})
         registry.emit("turn_end", {"ctx": self.ctx(session_id="s10", messages=[]), "messages": [], "nested": True})
         self.assertEqual(json.loads((self.state_dir / "state.json").read_text())["sessions"], ["s9"])
+
+    def test_the_state_is_replaced_atomically_and_leaves_no_temp_file(self):
+        registry = self.load_item()
+        ctx = self.ctx(session_id="s9", messages=[])
+        with mock.patch("os.replace", wraps=os.replace) as replace:
+            registry.emit("turn_end", {"ctx": ctx, "messages": ctx.messages, "nested": False})
+        self.assertEqual(replace.call_args.args[1], self.state_dir / "state.json")
+        self.assertEqual(sorted(p.name for p in self.state_dir.iterdir()), ["state.json"])
 
     def test_without_all_only_the_indexed_sessions_are_scanned(self):
         registry = self.load_item()

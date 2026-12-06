@@ -1,6 +1,6 @@
 """Creator: lets the model write, check, version, list, remove and catalogue extensions, tools, widgets and themes (/create).
 
-Its skeletons and ``ext_api`` teach the current API (typed settings, panel titles, ``read_only`` tools, keys, CSS), and
+Its skeletons and ``ext_api`` teach API 2.5 (typed settings, panel titles, ``read_only`` tools, keys, CSS), and
 ``ext_check`` also lints what ``minimal ext check`` cannot: the marketplace ``__tags__``, an ``__api__`` older than the
 features used, settings declared without a schema. Settings (``/ext settings creator``): ``check_timeout`` (seconds),
 ``default_scope`` (where ``ext_new`` writes), ``lint`` (the extra checks) and ``prompt`` (the system-prompt note).
@@ -18,7 +18,7 @@ from pathlib import Path
 import minimal.api
 from minimal.api import API_VERSION
 
-__version__ = "1.2"
+__version__ = "1.4"
 __api__ = "2.3"
 __tags__ = ["workflow"]
 
@@ -40,7 +40,7 @@ VERSION_RE = re.compile(r'^__version__\s*=\s*"(\d+)\.(\d+)"', re.M)
 EXTENSION_TEMPLATE = '''"""__NAME__: one line saying what it does."""
 
 __version__ = "1.0"
-__api__ = "2.3"
+__api__ = "2.5"
 __tags__ = ["workflow"]
 
 DEFAULTS = {"enabled": True, "message": "__NAME__: {turns} turns finished since the last reload", "key": ""}
@@ -74,7 +74,7 @@ def register(minimal):
 TOOL_TEMPLATE = '''"""__NAME__ tool: one line saying what the model gets from it."""
 
 __version__ = "1.0"
-__api__ = "2.3"
+__api__ = "2.5"
 __tags__ = ["workflow"]
 
 DEFAULTS = {"max_chars": 2000}
@@ -113,7 +113,7 @@ from pathlib import Path
 from minimal.api import WIDGET_AREAS
 
 __version__ = "1.0"
-__api__ = "2.3"
+__api__ = "2.5"
 __tags__ = ["ui"]
 
 DEFAULTS = {"enabled": True, "title": "__NAME__", "area": "sidebar", "order": 0}
@@ -147,7 +147,7 @@ def register(minimal):
 THEME_TEMPLATE = '''"""__NAME__: a dark theme; only background, foreground and accent are required."""
 
 __version__ = "1.0"
-__api__ = "2"
+__api__ = "2.5"
 __tags__ = ["theme"]
 
 
@@ -174,20 +174,38 @@ PROMPT = (
 SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
 """Variables ``ext_check`` withholds from the process that loads the checked item."""
 
+# --- vendored tags ---
 TAGS = (
-    "git", "ui", "safety", "context", "agents", "provider", "theme", "diagnostics", "workflow",
-    "docker", "files", "github", "search", "integration", "sandbox",
+    "git",
+    "ui",
+    "safety",
+    "context",
+    "agents",
+    "provider",
+    "theme",
+    "diagnostics",
+    "workflow",
+    "docker",
+    "files",
+    "github",
+    "search",
+    "integration",
+    "sandbox",
 )
 """The marketplace's ``__tags__``."""
+# --- end vendored tags ---
 
 FEATURE_API = (2, 3)
-"""The API minor whose features :func:`lint` looks for; an item using one declares at least this ``__api__``."""
+"""The API whose features :func:`lint` looks for by default; an item using one declares at least this ``__api__``."""
 
-GUIDE = '''# Writing for API 2.3 (the rules the marketplace follows)
+LATER_FEATURES = {"report_problem": (2, 4), "set_command_wrapper": (2, 5)}
+"""Features :func:`lint` knows that need a later API than :data:`FEATURE_API`."""
+
+GUIDE = '''# Writing for API 2.5 (the rules the marketplace follows)
 
 Header: a one-line module docstring, `__version__ = "1.0"` (bump it on every change: minor when additive, major when a
-setting, command or behaviour was renamed or removed), `__api__ = "2.3"` only if the item uses an API 2.3 feature
-(otherwise keep the lowest API it needs, so older minimals still load it), `__tags__` from: git ui safety context agents
+setting, command or behaviour was renamed or removed), `__api__ = "2.5"` for a new item (the catalogue targets API 2.5; a lower
+value only if the item needs nothing newer and you want older minimals to load it), `__tags__` from: git ui safety context agents
 provider theme diagnostics workflow docker files github search integration sandbox.
 
 Settings: every user-facing knob (limit, pattern, message, threshold, glyph, enable/disable) is a validated setting whose
@@ -206,10 +224,19 @@ to fix it, never crash on them.
 
 Tools: `minimal.register_tool(name=, run=, description=, input_schema=, confirm=False, read_only=False)`; `run(input, ctx)`
 returns text (or text/image blocks) and raises ValueError with the fix for bad input. `read_only=True` only when the
-tool changes nothing and is thread-safe: a run of such calls in one reply executes concurrently. During long work call
+tool changes nothing and is thread-safe: a run of such calls in one reply executes concurrently; `read_only` and
+`confirm` may be functions `(input, ctx) -> bool` for a tool that reads for some inputs and writes for others, and
+`subject_key="field"` names the input field a permission rule matches. During long work call
 `ctx.progress("one line")` (and `ctx.progress(None)` after). Other ctx helpers: `ctx.notify(text, kind)`,
 `ctx.complete_text(prompt)` for a one-shot model answer, `ctx.usage`, `ctx.context_window`, `ctx.max_turns`,
-`ctx.reasoning_effort`, `ctx.git()`, `ctx.keybindings()`, `ctx.fork()`/`ctx.truncate(i)`.
+`ctx.reasoning_effort`, `ctx.git()`, `ctx.keybindings()`, `ctx.fork()`/`ctx.truncate(i)`, `ctx.session_info()`,
+`ctx.invalidate()`. Interfaces of your own: `ctx.ui.pick(...)` (filtered list with preview), `ctx.ui.overlay(...)` (scrollable
+text) and `ctx.ui.screen(factory)` (a Textual screen); every `ctx.ui` question takes `timeout=` seconds. Report a
+non-fatal problem at load with `minimal.report_problem(text)`; `minimal.set_command_wrapper(fn)` (API 2.5) rewrites the
+argv of every `bash` call (sandboxes).
+
+State: `register` writes and spawns nothing; call `minimal.data_dir()` (and read your files) on first use, and write
+state atomically (a temp file, then `os.replace`).
 
 UI: `minimal.register_panel(name, render, area=settings["area"], order=0, title="HEADING", collapsible=True)`; render
 returns lines, a line being a string, `(text, style)` or a list of those. Styles: `bold`, `muted`, `dim`, `success`,
@@ -224,7 +251,7 @@ Metadata that helps users: `__depends__` / `__conflicts__` (other item ids), `__
 
 Check with ext_check (it also lints the rules above), then ext_bump, reload_extensions.
 '''
-"""One page of the conventions of API 2.3, returned by ``ext_api`` before the source."""
+"""One page of the conventions of API 2.5, returned by ``ext_api`` before the source."""
 
 DEFAULTS = {"check_timeout": CHECK_TIMEOUT, "default_scope": "global", "lint": True, "prompt": PROMPT, "guide": True}
 
@@ -233,7 +260,7 @@ SCHEMA = {
     "default_scope": {"description": "Where ext_new writes when the model gives no scope.", "enum": ["global", "project"]},
     "lint": {"description": "Make ext_check also lint tags, api/feature mismatches and settings without a schema."},
     "prompt": {"description": "System-prompt note about the creator workflow (empty: none)."},
-    "guide": {"description": "Put the API 2.3 conventions before the source in ext_api's answer."},
+    "guide": {"description": "Put the API 2.5 conventions before the source in ext_api's answer."},
 }
 
 
@@ -330,8 +357,8 @@ def _constants(tree, *names):
 def lint(source):
     """``(problems, notes)`` for an item's source: problems break a rule the marketplace enforces, notes are advice.
 
-    Problems: ``__tags__`` that is not a list of marketplace tags, and an ``__api__`` lower than the API 2.3 features
-    the code uses. Notes: ``declare_settings`` without a schema, panels and widgets without
+    Problems: ``__tags__`` that is not a list of marketplace tags, and an ``__api__`` lower than the API 2.3 to 2.5
+    features the code uses. Notes: ``declare_settings`` without a schema, panels and widgets without
     ``title``, tools that say neither ``read_only`` nor ``confirm``.
     """
     try:
@@ -358,7 +385,7 @@ def lint(source):
                 used.append("declare_settings(schema)")
             else:
                 notes.append("declare_settings has no schema: describe and bound each setting with SCHEMA")
-        elif func in ("register_css", "register_keybinding", "keybinding", "complete_text", "progress"):
+        elif func in ("register_css", "register_keybinding", "keybinding", "complete_text", "progress", *LATER_FEATURES):
             used.append(func)
         elif func in ("register_tool", "tool"):
             if "read_only" in keywords:
@@ -371,8 +398,9 @@ def lint(source):
             if "title" not in keywords:
                 notes.append(f"{func} has no title=: give panels a heading the user can collapse")
     api = _api_tuple(meta.get("__api__", ""))
-    if used and api is not None and api < FEATURE_API:
-        needed = ".".join(map(str, FEATURE_API))
+    required = max((LATER_FEATURES.get(feature, FEATURE_API) for feature in used), default=FEATURE_API)
+    if used and api is not None and api < required:
+        needed = ".".join(map(str, required))
         problems.append(
             f'__api__ is "{meta["__api__"]}" but the code uses API {needed} features ({", ".join(sorted(set(used)))}): '
             f'set __api__ = "{needed}"'
@@ -433,7 +461,7 @@ def ext_check(input, ctx, settings=DEFAULTS):
 
 
 def ext_api(input, ctx, settings=DEFAULTS):
-    """The conventions of API 2.3 and the source of ``minimal.api``, the authoritative extension API, headed by its version."""
+    """The conventions of API 2.5 and the source of ``minimal.api``, the authoritative extension API, headed by its version."""
     guide = GUIDE + "\n" if settings["guide"] else ""
     return f"# minimal extension API {API_VERSION}\n{guide}" + inspect.getsource(minimal.api)
 
@@ -552,9 +580,9 @@ def register(minimal):
     minimal.register_tool(
         name="ext_check",
         run=lambda input, ctx: ext_check(input, ctx, settings),
-        read_only=True,
-        description="Validate an extension file or package folder (`minimal ext check`, then a lint of tags, __api__ and "
-        "settings schemas); an error result lists the problems, `note` lines are advice.",
+        read_only=False,  # it loads the checked item, which runs that item's code
+        description="Validate an extension file or package folder (`minimal ext check`, which loads the item and so runs its code; then a lint of tags, __api__ "
+        "and settings schemas); an error result lists the problems, `note` lines are advice.",
         input_schema={"type": "object", "properties": {"path": path}, "required": ["path"]},
     )
     minimal.register_tool(

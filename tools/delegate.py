@@ -21,7 +21,7 @@ import collections
 import threading
 from pathlib import Path
 
-__version__ = "2.2"
+__version__ = "2.3"
 __api__ = "2.4"
 __tags__ = ["agents"]
 
@@ -149,12 +149,15 @@ def register(minimal):
     def delegate_progress(event):
         if not settings["progress"] or event["agent_id"] == "main":
             return
-        ctx = event["ctx"]
-        name = next((agent.name for agent in ctx.agents() if agent.id == event["agent_id"]), None)
-        with lock:
-            running = roles[name] > 0
-        if running:
-            ctx.progress(f"{name}: {event['name']}")
+        try:  # a handler that raises vetoes the call: progress is only a display and must never block a nested tool
+            ctx = event["ctx"]
+            name = next((agent.name for agent in ctx.agents() if agent.id == event["agent_id"]), None)
+            with lock:
+                running = roles[name] > 0
+            if running:
+                ctx.progress(f"{name}: {event['name']}")
+        except Exception:
+            return None
 
     def run_delegate(input, ctx):
         task = str(input.get("task", "")).strip()

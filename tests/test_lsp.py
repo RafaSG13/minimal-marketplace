@@ -189,6 +189,31 @@ class LspTest(ItemTest):
         with self.assertRaisesRegex(RuntimeError, "language server python: the language server exited"):
             self.ask(registry, action="hover", path="pkg/a.py", line=1, column=1)
 
+    def test_a_failing_server_is_shown_once_with_its_stderr_log(self):
+        broken = self.tmp / "broken.py"
+        broken.write_text("import sys; sys.stderr.write('boom from the server\\n'); sys.exit(3)\n")
+        servers = {"python": {"command": [sys.executable, str(broken)], "extensions": [".py"], "markers": ["pyproject.toml"]}}
+        registry, _ = self.load(ITEM, servers=servers, start_timeout=2)
+        self.addCleanup(registry.dispose)
+        notes = []
+        for _ in range(2):
+            event = {
+                "name": "edit",
+                "input": {"path": "pkg/a.py"},
+                "output": "edited",
+                "is_error": False,
+                "ctx": self.ctx(cwd=self.work, notify=lambda *a, **k: notes.append(a)),
+            }
+            self.assertEqual(registry.emit("tool_result", event), [])
+        self.assertEqual(len(notes), 1)
+        text, kind = notes[0]
+        self.assertEqual(kind, "warning")
+        log = self.tmp / "home" / "data" / "projects"
+        logs = list(log.glob("*/lsp/python.log"))
+        self.assertEqual(len(logs), 1)
+        self.assertIn(str(logs[0]), text)
+        self.assertIn("boom from the server", logs[0].read_text())
+
     def test_no_server_for_the_file_type_and_bad_arguments(self):
         registry = self.load_lsp()
         (self.work / "notes.txt").write_text("x")

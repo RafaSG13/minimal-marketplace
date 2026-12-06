@@ -1,4 +1,4 @@
-"""transcript_minimap: one coloured cell per transcript block, its settings, and a click that scrolls to a block."""
+"""transcript_minimap: one coloured cell per message, its settings, and a click that scrolls to a block."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from textual.geometry import Offset
 
 from minimal.core import session as session_mod
 from minimal.core.app import App
+from minimal.core.context import Transcript
 from minimal.core.host import Host
 from minimal.extensions.registry import Registry
 from minimal.ui.commands import register_builtin_commands
@@ -29,10 +30,6 @@ def load_module():
     return module
 
 
-def block(*classes):
-    return SimpleNamespace(has_class=lambda name: name in classes)
-
-
 class TranscriptMinimapTest(ItemTest):
     def setUp(self):
         super().setUp()
@@ -40,26 +37,27 @@ class TranscriptMinimapTest(ItemTest):
 
     # --- the kind of a block ----------------------------------------------------
 
-    def test_kind_follows_the_stable_css_classes(self):
+    def test_kind_follows_the_message_shape(self):
         kind = self.module.kind
-        cases = {
-            ("user",): "user",
-            ("assistant",): "assistant",
-            ("tool", "-error"): "tool_error",
-            ("tool", "-pending"): "tool_pending",
-            ("tool", "-success"): "tool_ok",
-            ("tool",): "tool",
-            ("error",): "error",
-            ("output",): "output",
-            (): "other",
-            ("something-else",): "other",
-        }
-        for classes, expected in cases.items():
-            with self.subTest(classes):
-                self.assertEqual(kind(block(*classes)), expected)
+        result = lambda **kw: {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", **kw}]}
+        call = {"role": "assistant", "content": [{"type": "tool_use", "id": "a", "name": "x", "input": {}}]}
+        cases = [
+            (({"role": "user", "content": "hi"},), "user"),
+            (({"role": "assistant", "content": [{"type": "text", "text": "ok"}]},), "assistant"),
+            (({"role": "assistant", "content": "ok"},), "assistant"),
+            ((result(content="x"),), "tool_ok"),
+            ((result(content="x", is_error=True),), "tool_error"),
+            ((call,), "tool"),
+            ((call, True), "tool_pending"),
+            (({"role": "system", "content": "s"},), "other"),
+        ]
+        for args, expected in cases:
+            with self.subTest(args):
+                self.assertEqual(kind(*args), expected)
 
-    def test_a_failed_tool_block_wins_over_its_pending_and_success_marks(self):
-        self.assertEqual(self.module.kind(block("tool", "-error", "-pending", "-success")), "tool_error")
+    def test_calls_with_text_are_an_assistant_message(self):
+        message = {"role": "assistant", "content": [{"type": "text", "text": "let me"}, {"type": "tool_use", "id": "a", "name": "x", "input": {}}]}
+        self.assertEqual(self.module.kind(message, True), "assistant")
 
     # --- colours and the glyph --------------------------------------------------
 
@@ -170,12 +168,12 @@ class TranscriptMinimapTuiTest(ItemTest, unittest.IsolatedAsyncioTestCase):
         async with tui.run_test(size=(120, 40)) as pilot:
             minimap = tui.query_one("TranscriptMinimap")
             await pilot.pause(0.2)
-            self.assertFalse(minimap.display)  # only the header: nothing to map
+            self.assertFalse(minimap.display)  # no messages: nothing to map
             await self.say(pilot, tui, "hi")
-            blocks = list(tui.query_one("#transcript").children)[1:]
+            blocks = core.messages
             header, rows, styles = self.cells(minimap)
             self.assertTrue(minimap.display)
-            self.assertEqual(header, f"{len(blocks)} blocks")
+            self.assertEqual(header, f"{len(blocks)} messages")
             self.assertEqual(len(styles), len(blocks))
             self.assertIn("$accent", styles)  # the user's message
             self.assertIn("$success", styles)  # the tool call that worked
@@ -194,7 +192,7 @@ class TranscriptMinimapTuiTest(ItemTest, unittest.IsolatedAsyncioTestCase):
         async with tui.run_test(size=(120, 40)) as pilot:
             await self.say(pilot, tui, "hi")
             minimap = tui.query_one("TranscriptMinimap")
-            blocks = list(tui.query_one("#transcript").children)[1:]
+            blocks = core.messages
             content = minimap.render()
             _, *rows = content.plain.split("\n")
             self.assertEqual(len(rows), -(-len(blocks) // 2))  # two cells per row
@@ -209,36 +207,32 @@ class TranscriptMinimapTuiTest(ItemTest, unittest.IsolatedAsyncioTestCase):
             for word in ("a", "b", "c"):
                 await self.say(pilot, tui, word)
             minimap = tui.query_one("TranscriptMinimap")
-            total = len(list(tui.query_one("#transcript").children)) - 1
+            total = len(core.messages)
             self.assertGreater(total, 2)
             header, rows, styles = self.cells(minimap)
-            self.assertEqual(header, f"{total} blocks")  # the count is of every block, the cells only the newest
+            self.assertEqual(header, f"{total} messages")  # the count is of every block, the cells only the newest
             self.assertEqual(len(rows), 1)
             self.assertIn(len(styles), (1, 2))
 
-    async def test_clicking_a_cell_scrolls_the_transcript_to_that_block(self):
+    async def test_clicking_a_cell_scrolls_the_transcript_to_that_message(self):
         core, tui = self.tui(replies=[tool_reply("echo", {}, id="a"), text_reply("done")])
         async with tui.run_test(size=(120, 40)) as pilot:
             await self.say(pilot, tui, "hi")
             minimap = tui.query_one("TranscriptMinimap")
-            transcript = tui.query_one("#transcript")
-            blocks = list(transcript.children)[1:]
+            total = len(core.messages)
 
             def click(x, y):
                 event = SimpleNamespace(get_content_offset=lambda widget: Offset(x, y))
-                with mock.patch.object(transcript, "scroll_to_widget") as scroll:
+                with mock.patch.object(Transcript, "scroll_to") as scroll:
                     minimap.on_click(event)
                 return scroll
 
-            self.assertGreaterEqual(len(blocks), 2)
-            scroll = click(2, 1)  # second cell of the first row; each cell is two columns wide
-            scroll.assert_called_once_with(blocks[1], top=True)
-            scroll = click(0, 0)  # the "N blocks" heading
-            scroll.assert_not_called()
-            scroll = click(2 * len(blocks), 1)  # past the last block
-            scroll.assert_not_called()
+            self.assertGreaterEqual(total, 2)
+            click(2, 1).assert_called_once_with(1)  # second cell of the first row; each cell is two columns wide
+            click(0, 0).assert_not_called()  # the "N messages" heading
+            click(2 * total, 1).assert_not_called()  # past the last message
             event = SimpleNamespace(get_content_offset=lambda widget: None)
-            with mock.patch.object(transcript, "scroll_to_widget") as scroll:
+            with mock.patch.object(Transcript, "scroll_to") as scroll:
                 minimap.on_click(event)
             scroll.assert_not_called()
 

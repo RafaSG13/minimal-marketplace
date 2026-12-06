@@ -51,9 +51,25 @@ class CreatorTest(ItemTest):
             self.assertIs(tools[name].confirm, True, name)
             self.assertFalse(tools[name].read_only, name)
             self.assertEqual(tools[name].subject_key, subject, name)
-        for name in ("ext_template", "ext_check", "ext_api", "ext_list", "ext_catalogue_row"):
+        for name in ("ext_template", "ext_api", "ext_list", "ext_catalogue_row"):
             self.assertIs(tools[name].read_only, True, name)
             self.assertFalse(tools[name].confirm, name)
+        # it loads the checked item, which runs its code: not a read-only tool
+        self.assertFalse(tools["ext_check"].read_only)
+
+    def test_the_skeletons_and_the_guide_teach_api_2_5_and_the_lint_knows_later_features(self):
+        for kind in ("extension", "tool", "widget", "theme"):
+            self.assertIn('__api__ = "2.5"', self.call("ext_template", kind=kind), kind)
+        head, _, rest = self.call("ext_api").partition("\n")
+        self.assertIn("# Writing for API 2.5", rest)
+        self.assertIn("data_dir()", rest)
+        self.write(
+            "sand.py",
+            '"""Sand."""\n__version__ = "1.0"\n__api__ = "2.4"\n__tags__ = ["sandbox"]\n\n\n'
+            "def register(minimal):\n    minimal.set_command_wrapper(lambda argv, ctx: argv)\n",
+        )
+        with self.assertRaisesRegex(RuntimeError, r'LINT __api__ is "2.4" but .*set_command_wrapper.*__api__ = "2.5"'):
+            self.call("ext_check", path="sand.py")
 
     def test_ext_new_only_writes_a_name_that_fits_the_rule_and_only_below_the_extensions_folder(self):
         for name in ("../evil", "evil/../../x", "a/b", "Evil", "_hidden", ".hidden", "my-tool", "two words", "", None, 5, "x\n"):

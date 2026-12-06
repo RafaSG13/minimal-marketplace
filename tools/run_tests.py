@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["workflow", "diagnostics"]
 
@@ -39,6 +39,7 @@ FAILURE_PATTERNS = {
     "cargo": re.compile(r"^test \S+ \.\.\. FAILED$", re.M),
 }
 
+# --- vendored runner ---
 SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
 """Variables a child process never inherits."""
 CAPTURE = 1_000_000
@@ -117,6 +118,7 @@ def _run(argv, cwd, timeout, ctx, env=None, stdin=None):
 
 def _decode(chunks):
     return b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
+# --- end vendored runner ---
 
 
 def _clip(text, limit, how):

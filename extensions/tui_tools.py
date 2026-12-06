@@ -1,7 +1,7 @@
 """Run terminal UIs (lazygit, lazydocker, yazi, lazysql, ...) from minimal with /<tool> or /tui, edit your message in
 $EDITOR with /edit, and optionally tell the model what a tool changed. Install it with `/ext`."""
 
-__version__ = "1.2"
+__version__ = "1.3"
 __api__ = "2.4"
 __tags__ = ["workflow", "ui"]
 
@@ -201,41 +201,55 @@ def missing_text(name, entry):
     return f"{name} is not installed ({exe!r} is not on PATH): {how}; then /reload."
 
 
-def git_snapshot(cwd):
-    """``(branch line, changed-file lines)`` of the repository at ``cwd``, or ``None`` outside one."""
+# --- vendored git ---
+SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
+"""Variables a child process never inherits."""
+
+
+def _git(cwd, *args, timeout=10, optional_locks=True):
+    """``git`` output, or ``None`` if it failed, timed out or git is missing.
+
+    ``core.fsmonitor`` is off: a repository's own config must not run a program because we looked at its status. The
+    child gets no secret keys, prompts, pager or colour; ``optional_locks=False`` adds ``--no-optional-locks`` for
+    callers that poll, so looking never rewrites the index.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+    env.update(GIT_TERMINAL_PROMPT="0", PAGER="cat", GIT_PAGER="cat", NO_COLOR="1")
+    argv = ["git", "-c", "core.fsmonitor=false", *([] if optional_locks else ["--no-optional-locks"]), *args]
     try:
         result = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "--no-optional-locks", "status", "--porcelain", "--branch"],
+            argv,
             cwd=cwd,
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=10,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            env=env,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.SubprocessError):
         return None
-    lines = result.stdout.splitlines()
-    if result.returncode != 0 or not lines or not lines[0].startswith("## "):
+    return result.stdout if result.returncode == 0 else None
+# --- end vendored git ---
+
+
+def git_snapshot(cwd):
+    """``(branch line, changed-file lines)`` of the repository at ``cwd``, or ``None`` outside one."""
+    out = _git(cwd, "status", "--porcelain", "--branch", optional_locks=False)
+    lines = out.splitlines() if out else []
+    if not lines or not lines[0].startswith("## "):
         return None
     return lines[0][3:], lines[1:]
 
 
 def head_of(cwd):
     """``(short HEAD, branch, subject)`` of the repository at ``cwd``; ``None`` outside one or with no commit yet."""
-    def git(*args):
-        return subprocess.run(
-            ["git", "--no-optional-locks", *args], cwd=cwd, capture_output=True, text=True, errors="replace", timeout=10
-        )
-
-    try:
-        head = git("log", "-1", "--format=%h%x00%s")
-        branch = git("rev-parse", "--abbrev-ref", "HEAD")
-    except (OSError, subprocess.TimeoutExpired):
+    head = _git(cwd, "log", "-1", "--format=%h%x00%s", optional_locks=False)
+    branch = _git(cwd, "rev-parse", "--abbrev-ref", "HEAD", optional_locks=False)
+    if head is None or branch is None or "\0" not in head:
         return None
-    if head.returncode != 0 or branch.returncode != 0 or "\0" not in head.stdout:
-        return None
-    sha, _, subject = head.stdout.rstrip("\n").partition("\0")
-    return sha, branch.stdout.strip(), subject
+    sha, _, subject = head.rstrip("\n").partition("\0")
+    return sha, branch.strip(), subject
 
 
 def model_note(name, before, after, change):

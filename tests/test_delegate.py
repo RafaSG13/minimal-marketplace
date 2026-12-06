@@ -513,6 +513,21 @@ class DelegateSettingsTest(DelegateAppTest):
         self.run_turn(app, "go")
         self.assertEqual(notes, ["scout: started", "scout: echo", None])
 
+    def test_a_failing_progress_display_never_blocks_a_nested_tool_call(self):
+        app = self.make(
+            [use("delegate", {"task": "t", "role": "scout"}), use("echo", id="e1"), text_reply("found"), text_reply("ok")]
+        )
+
+        def progress(text):
+            if text and text.endswith(": echo"):
+                raise RuntimeError("display is broken")
+
+        app.frontend.progress = progress
+        self.run_turn(app, "go")
+        _, _, inner, _ = app.provider.requests
+        self.assertEqual(inner.messages[-1]["content"][0]["content"], "echoed")  # the call was not vetoed
+        self.assertEqual(self.tool_result(app), ("found", False))
+
     def test_progress_can_be_turned_off(self):
         app = self.make([use("delegate", {"task": "t"}), text_reply("found"), text_reply("ok")], settings={"progress": False})
         notes = []

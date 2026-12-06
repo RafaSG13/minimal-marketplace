@@ -5,13 +5,16 @@ The tool answers ``diagnostics``, ``definition``, ``references``, ``hover`` and 
 or ``write`` of a file a server handles, the new errors are appended to the result as ``[lsp]`` lines, within a time
 budget: a slow or failing server adds nothing and never blocks or fails the edit. Servers start on first use, one per
 language and project root (the nearest folder above the file that holds a marker such as ``pyproject.toml``), and stop
-with minimal. Presets: Python (``pyright-langserver``), TypeScript/JavaScript (``typescript-language-server``), Go
+with minimal; a server's stderr goes to ``<language>.log`` in the extension's data folder. Presets: Python (``pyright-langserver``), TypeScript/JavaScript (``typescript-language-server``), Go
 (``gopls``) and Rust (``rust-analyzer``); one is used only when its program is on PATH.
 
 Settings (``/ext settings lsp``): ``servers`` (merged over the presets, ``{language: {command, extensions, markers,
 enabled}}``), ``post_edit``, ``severity`` (``error`` or ``warning`` and above), ``max_diagnostics``, ``start_timeout``,
 ``request_timeout``, ``diagnostics_wait`` (seconds without a new report before the list counts as complete) and
 ``budget`` (seconds a post-edit lookup may take in total).
+
+A post-edit lookup that fails (the server cannot start or dies) adds nothing to the edit result; the first failure of
+each server is shown once with a ``notify`` that names its log.
 """
 
 import json
@@ -25,7 +28,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["diagnostics", "integration"]
 
@@ -95,8 +98,9 @@ def from_uri(uri):
 class Client:
     """One language server process, spoken to with Content-Length framed JSON-RPC."""
 
-    def __init__(self, language, root, argv, start_timeout, request_timeout):
+    def __init__(self, language, root, argv, start_timeout, request_timeout, log=None):
         self.language, self.root, self.argv = language, root, argv
+        self.log = log  # where the server's stderr goes (``None``: discarded)
         self.start_timeout, self.request_timeout = start_timeout, request_timeout
         self.proc = None
         self.lock = threading.Lock()
@@ -111,9 +115,14 @@ class Client:
 
     def start(self):
         env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")}
-        self.proc = subprocess.Popen(
-            self.argv, cwd=self.root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True
-        )
+        errors = open(self.log, "wb") if self.log else subprocess.DEVNULL  # the last start's stderr; the child keeps its own copy
+        try:
+            self.proc = subprocess.Popen(
+                self.argv, cwd=self.root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, start_new_session=True
+            )
+        finally:
+            if self.log:
+                errors.close()
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
         try:
             self.request(
@@ -346,6 +355,10 @@ def register(minimal):
     clients = {}
     clients_lock = threading.Lock()
     stopping = threading.Event()
+    reported = set()  # languages whose failure was already shown
+
+    def log_of(language):
+        return minimal.data_dir() / f"{language}.log"
 
     def find_server(path):
         """``(language, entry)`` for ``path``'s extension whose program is on PATH, or ``None``."""
@@ -370,7 +383,7 @@ def register(minimal):
             if client is None or not client.alive:
                 if stopping.is_set():
                     raise RuntimeError("language servers are shutting down")
-                client = Client(language, root, [shutil.which(entry["command"][0]), *entry["command"][1:]], settings["start_timeout"], settings["request_timeout"])
+                client = Client(language, root, [shutil.which(entry["command"][0]), *entry["command"][1:]], settings["start_timeout"], settings["request_timeout"], log_of(language))
                 clients[key] = client
         with client.op:
             if not client.alive:
@@ -488,13 +501,18 @@ def register(minimal):
                     uri = client.sync(full)
                     diags = client.wait_diagnostics(uri, settings["diagnostics_wait"], deadline, stopping.is_set)
                 answer.put([d for d in diags if severity_ok(d)])
-            except Exception:
-                answer.put(None)
+            except Exception as exc:
+                answer.put(exc)
 
         threading.Thread(target=work, name="lsp-post-edit", daemon=True).start()
         try:
             diags = answer.get(timeout=max(0.0, deadline - time.monotonic()))
         except queue.Empty:
+            return None
+        if isinstance(diags, Exception):
+            if language not in reported:
+                reported.add(language)
+                ctx.notify(f"lsp: the {language} server failed: {diags}; its stderr is in {log_of(language)}", "warning")
             return None
         if not diags or time.monotonic() > deadline + 0.5:
             return None

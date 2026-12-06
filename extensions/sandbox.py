@@ -20,7 +20,7 @@ import shutil
 import tempfile
 import uuid
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.5"
 __tags__ = ["safety", "sandbox"]
 
@@ -152,6 +152,7 @@ def register(minimal):
                 f"network: {p['network']}",
                 "writable: " + ", ".join(writable),
                 "unreadable: " + (", ".join(p["deny_read"]) or "(nothing)"),
+                "covers the model's bash only: the read, write and edit tools and extensions' own processes are outside it.",
                 "/sandbox test checks that these rules hold.",
             ]
         )

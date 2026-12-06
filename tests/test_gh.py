@@ -5,6 +5,8 @@ import os
 import unittest
 from unittest import mock
 
+from minimal.core.git import GitInfo
+
 from support import ItemTest, have
 
 ITEM = "tools/gh.py"
@@ -49,6 +51,7 @@ class GhTest(ItemTest):
             self.assertIn("Prefer it over `bash gh", registry.tools[name].description)
         for name in WRITE:
             self.assertTrue(registry.tools[name].confirm is True and not registry.tools[name].read_only, name)
+            self.assertEqual(registry.tools[name].subject_key, "action" if name == "gh_pr_review" else "repo", name)
 
     def test_pr_view_renders_the_summary(self):
         out = self.tool("gh_pr_view", {"pr-view": json.dumps(PR)}, {"number": 7})
@@ -119,14 +122,21 @@ class GhTest(ItemTest):
         self.assertIn("comments", self.cli.calls()[0][-1])
 
     def test_run_view_picks_the_latest_run_of_the_branch_and_cuts_the_log_from_the_start(self):
-        repo = self.git_repo({"a": "a"})
         self.cli = self.fake_cli("gh", {"run-list": json.dumps([{"databaseId": 99}]), "run-view": "start\n" + "e" * 2000 + "\nthe error\n"})
         registry, _ = self.load(ITEM, max_chars=1000)
-        out = registry.tools["gh_run_view"].run({"failed_only": True}, self.ctx(cwd=repo))
+        out = registry.tools["gh_run_view"].run({"failed_only": True}, self.ctx(git=lambda: GitInfo("main")))
         self.assertEqual(self.cli.calls()[0][:6], ["run", "list", "--limit", "1", "--json", "databaseId,status,conclusion,name"])
         self.assertEqual(self.cli.calls()[0][-2:], ["--branch", "main"])
         self.assertEqual(self.cli.calls()[1], ["run", "view", "99", "--log-failed"])
         self.assertTrue(out.startswith("e") and "the error\n\n[clipped" in out and out.endswith("pass failed_only=true]"), out[-200:])
+
+    def test_run_view_without_a_branch_lists_the_latest_run_of_any_branch(self):
+        self.cli = self.fake_cli("gh", {"run-list": "[]"})
+        registry, _ = self.load(ITEM)
+        for info in (None, GitInfo(None)):  # no repository yet, or a detached HEAD
+            out = registry.tools["gh_run_view"].run({}, self.ctx(git=lambda info=info: info))
+            self.assertEqual(out, "(no workflow runs)")
+        self.assertNotIn("--branch", self.cli.calls()[0])
 
     def test_not_signed_in_says_how_to_fix_it(self):
         with self.assertRaises(RuntimeError) as caught:

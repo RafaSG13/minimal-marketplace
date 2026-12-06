@@ -4,6 +4,7 @@ import os
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import ItemTest, have
 
@@ -125,6 +126,48 @@ class FsTest(ItemTest):
         self.assertTrue((self.work / "made" / "for" / "it" / "c.txt").exists())
         with self.assertRaisesRegex(ValueError, "^nothing.txt does not exist"):
             self.call("fs_move", src="nothing.txt", dest="x")
+
+    def test_a_failing_overwrite_move_leaves_the_destination_and_source_alone(self):
+        (self.work / "b.txt").write_text("beta\n")
+        with mock.patch("shutil.move", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.call("fs_move", src="a.txt", dest="b.txt", overwrite=True)
+        self.assertEqual((self.work / "b.txt").read_text(), "beta\n")
+        self.assertEqual((self.work / "a.txt").read_text(), "alpha\n")
+        self.assertEqual(sorted(p.name for p in self.work.iterdir() if "moving" in p.name), [])
+
+    def test_a_half_made_staged_copy_is_removed_when_the_move_fails(self):
+        (self.work / "b.txt").write_text("beta\n")
+
+        def broken(src, dest):
+            Path(dest).write_text("partial")
+            raise OSError("disk full")
+
+        with mock.patch("shutil.move", side_effect=broken):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.call("fs_move", src="a.txt", dest="b.txt", overwrite=True)
+        self.assertEqual(sorted(p.name for p in self.work.iterdir() if "moving" in p.name), [])
+        self.assertEqual((self.work / "b.txt").read_text(), "beta\n")
+
+    def test_overwrite_move_of_a_folder_onto_a_file_still_works(self):
+        (self.work / "b").write_text("a file\n")
+        self.call("fs_move", src="src", dest="b", overwrite=True)
+        self.assertTrue((self.work / "b" / "m.py").is_file())
+        self.assertFalse((self.work / "src").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root can list any folder")
+    def test_folders_that_cannot_be_listed_are_reported(self):
+        locked = self.work / "locked"
+        locked.mkdir()
+        (locked / "x.py").write_text("1")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        out = self.call("fs_tree")
+        self.assertRegex(out, r"\n\[could not list 1 folder\(s\): locked \(Permission denied\)\]$")
+        self.assertIn("  a.txt", out)
+        out = self.call("fs_find", name="*.py")
+        self.assertRegex(out, r"\[could not list 1 folder\(s\): locked \(Permission denied\)\]$")
+        self.assertIn("src/m.py", out)
 
     def test_copy_files_and_folders(self):
         self.call("fs_copy", src="src", dest="copy")

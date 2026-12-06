@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 from pathlib import Path
 
 from minimal.api import styled_line, theme
 
-__version__ = "2.0"
+__version__ = "2.2"
 __api__ = "2.3"
 __tags__ = ["git", "ui"]
 
@@ -107,8 +108,36 @@ SCHEMA = {
 }
 """Description, enum and range of each setting (``/ext settings widgets/git_panel``)."""
 
-GIT = ["git", "-c", "core.fsmonitor=false", "--no-optional-locks"]
-"""git without fsmonitor (a repository's config must not run commands) and without taking locks."""
+# --- vendored git ---
+SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
+"""Variables a child process never inherits."""
+
+
+def _git(cwd, *args, timeout=10, optional_locks=True):
+    """``git`` output, or ``None`` if it failed, timed out or git is missing.
+
+    ``core.fsmonitor`` is off: a repository's own config must not run a program because we looked at its status. The
+    child gets no secret keys, prompts, pager or colour; ``optional_locks=False`` adds ``--no-optional-locks`` for
+    callers that poll, so looking never rewrites the index.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+    env.update(GIT_TERMINAL_PROMPT="0", PAGER="cat", GIT_PAGER="cat", NO_COLOR="1")
+    argv = ["git", "-c", "core.fsmonitor=false", *([] if optional_locks else ["--no-optional-locks"]), *args]
+    try:
+        result = subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+# --- end vendored git ---
 
 
 def clean(text: object) -> str:
@@ -152,28 +181,19 @@ def check_settings(settings) -> tuple[list[str], dict, dict]:
 
 def read_numstat(cwd: str | None) -> dict[str, tuple[int, int] | None]:
     """``{path: (added, removed)}`` of the files changed since HEAD (``None`` for a binary); ``{}`` on failure."""
-    try:
-        result = subprocess.run(
-            [*GIT, "diff", "--numstat", "--no-renames", "-z", "HEAD"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return {}
+    out = _git(cwd, "diff", "--numstat", "--no-renames", "-z", "HEAD", timeout=2, optional_locks=False)
     stats: dict[str, tuple[int, int] | None] = {}
-    if result.returncode == 0:
-        for record in result.stdout.split("\0"):
-            parts = record.split("\t", 2)
-            if len(parts) == 3:
-                added, removed, path = parts
-                stats[path] = None if "-" in (added, removed) else (int(added), int(removed))
+    for record in (out or "").split("\0"):
+        parts = record.split("\t", 2)
+        if len(parts) == 3:
+            added, removed, path = parts
+            stats[path] = None if "-" in (added, removed) else (int(added), int(removed))
     return stats
 
 
 class Stats:
-    """The per-file +/- counts, read on a thread every ``refresh`` seconds while the panel is drawn.
+    """The per-file +/- counts, read on a thread every ``refresh`` seconds while the panel is drawn;
+    the thread is joined when the extension is disposed.
 
     The thread starts at the first draw (never in the middle of one) and asks for a redraw only when the counts changed.
     """
@@ -192,7 +212,11 @@ class Stats:
             self.thread.start()
 
     def stop(self) -> None:
+        """Ask the thread to end and wait for it (a read in progress finishes first: git has a 2 s timeout)."""
         self.stopped.set()
+        thread = self.thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5)
 
     def _run(self, ctx) -> None:
         while not self.stopped.is_set():

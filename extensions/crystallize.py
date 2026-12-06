@@ -7,7 +7,7 @@ ignored, how many suggestions are listed, the rule wording, the rules file and
 heading, and the valid tool names.
 """
 
-__version__ = "1.8"
+__version__ = "1.9"
 __api__ = "2.4"
 __tags__ = ["workflow"]
 
@@ -141,7 +141,9 @@ def _load(path, default):
 def _save(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _inside(root, path):

@@ -72,6 +72,22 @@ class RepoMapTest(ItemTest):
         self.assertIn("j/App.java:\n  L1 class App\n  L2 interface Shape\n", out)
         self.assertIn("r/thing.rb:\n  L1 class Thing\n    L2 def work\n", out)
 
+    def test_files_that_cannot_be_parsed_are_listed_at_the_end(self):
+        out = self.call()
+        self.assertIn("\n[could not parse 1 file(s): app/broken.py (SyntaxError)]\n(+1 other files without symbols)", out)
+        self.assertNotIn("could not parse", self.call(path="web"))
+
+    def test_an_interrupt_stops_the_map(self):
+        class Interrupted(Exception):
+            pass
+
+        def check():
+            raise Interrupted
+
+        registry = self.load(ITEM)[0]
+        with self.assertRaises(Interrupted):
+            registry.tools["repo_map"].run({}, self.ctx(cwd=self.proj, check_cancelled=check))
+
     def test_other_files_are_counted_and_ignored_folders_are_skipped(self):
         out = self.call()
         self.assertNotIn("hidden", out)

@@ -251,10 +251,13 @@ class AgentMonitorTest(ItemTest):
         app = self.app_with_a_subagent()
         panel = app.registry.panels["agent_monitor"].render(app.context)
         self.assertIsNotNone(panel)
-        names = [next(p[0] for p in line if isinstance(p, tuple) and p[1] == "bold") for line in panel[1:]]
+        agent_rows = panel[1:3]
+        names = [next(p[0] for p in line if isinstance(p, tuple) and p[1] == "bold") for line in agent_rows]
         self.assertEqual(names[0], "main")
         self.assertTrue(names[1].startswith("helper#"), names)
         self.assertEqual(panel[2][0], "  ")  # the helper is indented under main
+        self.assertEqual(panel[3], "")
+        self.assertEqual(panel[4][0], ("activity", "bold"))  # the Activity section follows the tree
 
         tree = self.command(app, "/agents")
         self.assertIn("main  ", tree)
@@ -273,6 +276,82 @@ class AgentMonitorTest(ItemTest):
         main = self.command(app, "/agents main")
         self.assertIn("all done", main)
         self.assertIn("1 call", main)  # spawn; the helper's echo is counted under the helper
+
+    def test_activity_lists_each_turns_calls_and_calls_per_tool(self):
+        turns = [[("read", "ok"), ("bash", "error"), ("read", "pending")], [], [("read", "ok")]]
+        lines = self.module.activity_lines(turns)
+        self.assertEqual(lines[0], [("activity", "bold"), ("  4 calls · 1 errors", "dim")])
+        self.assertEqual(lines[1], [("  1 ", "dim"), ("●", "success"), ("✘", "error"), ("◌", "warning")])
+        self.assertEqual(lines[2], [("  2 ", "dim")])
+        self.assertEqual(lines[4], "")
+        self.assertEqual(lines[5][0], "read     ")
+        self.assertEqual(lines[5][-1], " 3")
+        self.assertIsNone(self.module.activity_lines([[], []]))
+
+    def test_activity_limits_turns_marks_tools_and_names_follow_the_settings(self):
+        turns = [[("a", "ok")] * 5, [("long\x1btool", "ok")], [("b", "ok")]]
+        opts = self.module.options(
+            {**self.module.DEFAULTS, "turns": 2, "marks": 3, "top_tools": 1, "name_width": 4, "bar_width": 2}
+        )
+        lines = self.module.activity_lines(turns, opts)
+        self.assertEqual([line[0] for line in lines[1:3]], [("  2 ", "dim"), ("  3 ", "dim")])  # the last two turns
+        self.assertEqual(lines[-1][0], "a    ")  # only the top tool, cut and padded to name_width
+        row = self.module.activity_lines([[("a", "ok")] * 5], opts)[1]
+        self.assertEqual(row[-1], ("+2", "dim"))
+        no_rows = self.module.options({**self.module.DEFAULTS, "turns": 0, "top_tools": 0})
+        self.assertEqual(len(self.module.activity_lines(turns, no_rows)), 1)
+
+    def test_a_tool_called_before_any_user_message_and_unknown_results_are_pending(self):
+        messages = [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": "read", "input": {}}]},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "y", "name": "bash", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "y", "is_error": True, "content": "no"}]},
+        ]
+        self.assertEqual(self.module.turn_calls(messages, {}), [[("read", "pending")], [("bash", "error")]])
+        self.assertEqual(self.module.turn_calls(messages, {"x": False}), [[("read", "ok")], [("bash", "error")]])
+
+    def test_activity_follows_live_tool_results_and_is_cached_per_transcript(self):
+        activity = self.module.Activity(self.module.DEFAULT_OPTS)
+        messages = [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": "read", "input": {}}]},
+        ]
+        self.assertEqual(activity.lines(messages)[1][1], ("◌", "warning"))
+        first = activity.lines(messages)
+        self.assertIs(activity.lines(messages), first)
+        activity.live(None, {"kind": "tool_result", "call": {"id": "x"}, "result": {"is_error": True}})
+        self.assertEqual(activity.lines(messages)[1][1], ("✘", "error"))
+        activity.live(None, {"kind": "start"})
+        self.assertEqual(activity.lines(messages)[1][1], ("◌", "warning"))
+
+    def test_the_panel_shows_activity_alone_while_only_the_idle_main_agent_exists(self):
+        agents = [agent("main")]
+        self.assertIsNone(self.module.panel_lines(agents, 100.0))
+        lines = self.module.panel_lines(agents, 100.0, None, [["x"]])
+        self.assertEqual(lines, [["x"]])
+
+    def test_activity_can_be_switched_off_and_its_settings_are_validated(self):
+        app = self.make_app(ITEM, [], settings={"activity": False})
+        app.provider = RecordingProvider([tool_reply("echo", path="a"), text_reply("ok")])
+        app.registry.register_tool("echo", lambda input, ctx: "echoed")
+        self.run_turn(app, "go")
+        self.assertIsNone(app.registry.panels["agent_monitor"].render(app.context))
+        for settings, needle in (
+            ({"activity_glyphs": {"bogus": "x"}}, "activity_glyphs: unknown key 'bogus'"),
+            ({"activity_glyphs": {"ok": ""}}, "activity_glyphs.ok"),
+            ({"activity_styles": {"ok": "glittery"}}, "activity_styles.ok"),
+            ({"marks": 0}, "marks"),
+        ):
+            with self.subTest(settings):
+                _, errors = self.load(ITEM, **settings)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(needle, errors[0])
+
+    def test_the_browser_is_a_screen_and_there_is_no_hidden_widget(self):
+        registry, errors = self.load(ITEM)
+        self.assertEqual((errors, registry.widgets), ([], {}))
+        self.assertIn("agents", registry.commands)
 
     def test_agents_command_reports_what_is_wrong(self):
         app = self.make_app(ITEM, [])

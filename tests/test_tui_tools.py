@@ -180,6 +180,19 @@ class EditTest(ItemTest):
 class TellModelTest(ItemTest):
     FAKE_LAZYGIT = "#!/bin/sh\ncd \"$2\" && {body}\n"
 
+    @unittest.skipUnless(have("git"), "git is not installed")
+    def test_the_git_children_get_no_keys_or_prompts_and_a_missing_git_is_no_snapshot(self):
+        log = self.tmp / "git.log"
+        self.fake_bin("git", f'#!/bin/sh\n{{ echo "$@"; env; }} >> "{log}"\nexit 1\n')
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k1"}):
+            self.assertIsNone(module().git_snapshot(self.tmp))
+        lines = log.read_text().splitlines()
+        self.assertEqual(lines[0], "-c core.fsmonitor=false --no-optional-locks status --porcelain --branch")
+        self.assertFalse(any(line.startswith("ANTHROPIC_API_KEY=") for line in lines))
+        self.assertIn("GIT_TERMINAL_PROMPT=0", lines)
+        with mock.patch.dict(os.environ, {"PATH": ""}):
+            self.assertIsNone(module().head_of(self.tmp))
+
     def run_tool(self, repo, name, script, **settings):
         self.fake_bin(name, script)
         registry, errors = self.load(ITEM, **settings)

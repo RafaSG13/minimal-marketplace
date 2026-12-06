@@ -1,37 +1,34 @@
-"""Status line kit: choose extra status-line segments (title, turns, tokens, usage, branch…), their order and side."""
+"""Status line kit: choose extra status-line segments (title, turns, usage), their order and side.
+
+The title is the session's ``/title`` name, else the start of its first message (``ctx.session_info()``).
+
+minimal's own status line has the model, folder, branch, session and context tokens, so the kit no longer draws them.
+Settings gone with them: the segments ``model``, ``cwd``, ``branch``, ``session`` and ``tokens`` (a saved list naming
+one is a load error that says so), ``cwd_folders``, ``tokens_percent``, the labels ``session`` and ``tokens``, the
+glyphs ``branch``, ``dirty`` and ``home`` and the styles of those segments.
+"""
 
 from __future__ import annotations
 
-from pathlib import Path
+from minimal.api import styled_line
 
-from minimal.api import styled_line, theme
-
-__version__ = "2.0"
-__api__ = "2.3"
+__version__ = "3.0"
+__api__ = "2.4"
 __tags__ = ["ui"]
 
-SEGMENTS = ("model", "cwd", "branch", "title", "session", "turns", "tokens", "usage")
-"""Every segment a ``segments_left`` / ``segments_right`` entry may name; they are drawn in the order listed.
-The cost estimate is not one of them: widgets/token_sparkline owns it (its ``cost`` status segment)."""
+SEGMENTS = ("title", "turns", "usage")
+"""Every segment a ``segments_left`` / ``segments_right`` entry may name; they are drawn in the order listed."""
 
-LABELS = {"session": "session", "tokens": "ctx", "turn": "turn", "turns": "turns"}
+CORE_SEGMENTS = ("model", "cwd", "branch", "session", "tokens", "cost")
+"""Segment names of earlier versions, which minimal's own status line (or another item) covers now."""
+
+LABELS = {"turn": "turn", "turns": "turns"}
 """Words in segments (``turn`` and ``turns`` follow the number); ``labels`` overrides them."""
 
-GLYPHS = {"branch": theme.BRANCH, "dirty": "*", "up": "↑", "down": "↓", "home": "~", "ellipsis": "…"}
+GLYPHS = {"up": "↑", "down": "↓", "ellipsis": "…"}
 """Marks in segments; ``glyphs`` overrides them."""
 
-STYLES = {
-    "model": "accent",
-    "cwd": "muted",
-    "branch_clean": "success",
-    "branch_dirty": "warning",
-    "title": "foreground",
-    "session": "dim",
-    "turns": "muted",
-    "tokens": "muted",
-    "usage": "muted",
-    "separator": "dim",
-}
+STYLES = {"title": "foreground", "turns": "muted", "usage": "muted", "separator": "dim"}
 """Style of each segment and of the separator; ``styles`` overrides them."""
 
 DEFAULTS = {
@@ -41,8 +38,6 @@ DEFAULTS = {
     "separator": "·",
     "order": 0,
     "title_width": 32,
-    "cwd_folders": 2,
-    "tokens_percent": False,
     "labels": {},
     "glyphs": {},
     "styles": {},
@@ -57,11 +52,9 @@ SCHEMA = {
     "separator": {"description": "Text between the segments of a side."},
     "order": {"description": "Position among the status line's other segments of the same side, lower first."},
     "title_width": {"description": "Columns of the session title.", "min": 4, "max": 200},
-    "cwd_folders": {"description": "Folders of the working directory kept when it is deeper.", "min": 1, "max": 20},
-    "tokens_percent": {"description": "Add the share of the model's context window to the tokens segment."},
-    "labels": {"description": "Override a word: " + ", ".join(LABELS) + ", e.g. {\"tokens\": \"context\"}."},
+    "labels": {"description": "Override a word: " + ", ".join(LABELS) + ", e.g. {\"turns\": \"msgs\"}."},
     "glyphs": {"description": "Override a mark: " + ", ".join(GLYPHS) + ", e.g. {\"up\": \"in\", \"down\": \"out\"}."},
-    "styles": {"description": "Override a style: " + ", ".join(STYLES) + ", e.g. {\"model\": \"bold $secondary\"}."},
+    "styles": {"description": "Override a style: " + ", ".join(STYLES) + ", e.g. {\"title\": \"bold $secondary\"}."},
 }
 """Description, enum and range of each setting (``/ext settings widgets/statusline_kit``)."""
 
@@ -124,11 +117,11 @@ def configure(settings) -> dict:
     config["styles"] = merged("styles", settings["styles"], STYLES, problems, style=True)
     for side in ("left", "right"):
         known, unknown = select(settings[f"segments_{side}"])
-        if "cost" in unknown:
-            unknown.remove("cost")
+        for old in [n for n in unknown if n in CORE_SEGMENTS]:
+            unknown.remove(old)
             problems.append(
-                f"'segments_{side}' lists 'cost', which widgets/token_sparkline owns now: it has a 'cost' status "
-                "segment with a price table (move it with /ui)"
+                f"'segments_{side}' lists {old!r}, which the kit no longer draws (minimal's own status line "
+                "or another item covers it); remove it"
             )
         if unknown:
             problems.append(
@@ -152,30 +145,22 @@ def format_tokens(count: int) -> str:
     return f"{count / 1_000_000:.1f}M"
 
 
-def short_path(path: str, home: str, folders: int = 2, home_glyph: str = "~", ellipsis: str = "…") -> str:
-    """``path`` with ``home`` written as ``~``, keeping the last ``folders`` folders when it is deeper."""
-    under = home and (path == home or path.startswith(home.rstrip("/") + "/"))
-    shown = home_glyph + path[len(home) :] if under else path
-    parts = shown.split("/")
-    return shown if len(parts) <= folders + 1 else ellipsis + "/" + "/".join(parts[-folders:])
-
-
-def _text(message: dict) -> str:
-    """The text a message carries: a string content, or its ``text`` blocks (tool results carry none)."""
+def _typed(message: dict) -> bool:
+    """Whether a user message holds text the user typed (not only tool results)."""
     content = message.get("content")
     if isinstance(content, str):
-        return content
+        return bool(content.strip())
     if isinstance(content, list):
-        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-    return ""
+        return any(isinstance(b, dict) and b.get("type") == "text" and str(b.get("text", "")).strip() for b in content)
+    return False
 
 
 class Digest:
     """What the segments need from the messages, kept up to date by reading only those added since the last look.
 
-    ``title`` is the first line of the first user message with text, ``turns`` counts the user's typed messages (not
-    those holding only tool results) and ``input`` / ``output`` sum the replies' usage. A shorter list, or one whose
-    last-seen message is not the same object any more (``/new``, a rewind), is read again from the start.
+    ``turns`` counts the user's typed messages (not those holding only tool results) and ``input`` / ``output`` sum
+    the replies' usage. A shorter list, or one whose last-seen message is not the same object any more (``/new``, a
+    rewind), is read again from the start.
     """
 
     def __init__(self) -> None:
@@ -184,7 +169,6 @@ class Digest:
     def reset(self) -> None:
         self.count = 0
         self.last: object = None
-        self.title = ""
         self.turns = 0
         self.input = 0
         self.output = 0
@@ -196,10 +180,7 @@ class Digest:
             if not isinstance(message, dict):
                 continue
             if message.get("role") == "user":
-                text = _text(message).strip()
-                if text:
-                    self.turns += 1
-                    self.title = self.title or clean(text.splitlines()[0])
+                self.turns += _typed(message)
             elif message.get("role") == "assistant" and isinstance(message.get("usage"), dict):
                 self.input += int(message["usage"].get("input_tokens") or 0)
                 self.output += int(message["usage"].get("output_tokens") or 0)
@@ -212,37 +193,13 @@ def segment(name: str, facts: dict, config: dict) -> list | None:
     """Pieces of the segment ``name`` for ``facts`` (see :func:`facts_of`), or None when it has nothing to show."""
     labels, glyphs, styles = config["labels"], config["glyphs"], config["styles"]
     digest = facts["digest"]
-    if name == "model":
-        return [(clean(facts["model"]), styles["model"])] if facts["model"] else None
-    if name == "cwd":
-        if not facts["cwd"]:
-            return None
-        shown = short_path(facts["cwd"], facts["home"], config["cwd_folders"], glyphs["home"], glyphs["ellipsis"])
-        return [(clean(shown), styles["cwd"])]
-    if name == "branch":
-        git = facts["git"]
-        if git is None:
-            return None
-        text = f"{glyphs['branch']} {clean(git.branch) if git.branch else 'detached'}"
-        text += f" {glyphs['dirty']}" if git.dirty and glyphs["dirty"] else ""
-        return [(text, styles["branch_dirty" if git.dirty else "branch_clean"])]
     if name == "title":
-        title = clip(digest.title, config["title_width"], glyphs["ellipsis"])
-        return [(title, styles["title"])] if digest.title else None
-    if name == "session":
-        return [(f"{labels['session']} {facts['session']}".strip(), styles["session"])] if facts["session"] else None
+        title = clip(clean(facts["title"]), config["title_width"], glyphs["ellipsis"])
+        return [(title, styles["title"])] if title else None
     if name == "turns":
         turns = digest.turns
         word = labels["turn"] if turns == 1 else labels["turns"]
         return [(f"{turns} {word}".rstrip(), styles["turns"])] if turns else None
-    if name == "tokens":
-        tokens = facts["context_tokens"]
-        if tokens is None:
-            return None
-        text = f"{labels['tokens']} {format_tokens(tokens)}".strip()
-        if config["tokens_percent"] and facts["context_window"]:
-            text += f" {min(tokens / facts['context_window'], 1):.0%}"
-        return [(text, styles["tokens"])]
     if name == "usage":
         if not (digest.input or digest.output):
             return None
@@ -265,14 +222,9 @@ def build_line(names: list[str], facts: dict, config: dict) -> list | None:
 
 def facts_of(ctx, digest: Digest, names: list[str]) -> dict:
     """What the segments ``names`` are drawn from, taken from ``ctx`` (its messages read into ``digest``)."""
+    info = ctx.session_info() if "title" in names else None
     return {
-        "model": ctx.model,
-        "cwd": ctx.cwd,
-        "home": str(Path.home()),
-        "git": ctx.git() if "branch" in names else None,
-        "session": ctx.session_id,
-        "context_tokens": ctx.context_tokens,
-        "context_window": ctx.context_window,
+        "title": (info.title or info.preview.splitlines()[0] if info and (info.title or info.preview) else ""),
         "digest": digest.update(ctx.messages),
     }
 

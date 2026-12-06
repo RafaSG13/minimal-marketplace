@@ -5,7 +5,8 @@
 parameter names); JavaScript, TypeScript, Go, Rust, Java and Ruby by one regular expression per language for
 top-level declarations. Files come from ``git ls-files`` (tracked and untracked, minus ignored) or, outside a
 repository, a walk that skips the ``ignore`` folders. ``focus`` paths or globs are listed first; the map is cut at
-``max_chars`` with a note saying how to narrow it. Settings (``/ext settings tools/repo_map``): ``max_chars``,
+``max_chars`` with a note saying how to narrow it; files that could not be read or parsed are listed at the end. An
+interrupt (Esc) stops the walk and the parsing. Settings (``/ext settings tools/repo_map``): ``max_chars``,
 ``ignore``, ``max_file_bytes`` (larger files are listed without symbols) and ``max_files``.
 
 Install it with ``/ext``.
@@ -17,7 +18,7 @@ import os
 import re
 import subprocess
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["search", "context"]
 
@@ -108,8 +109,9 @@ def symbols_of(path, suffix):
 def register(minimal):
     settings = minimal.declare_settings(DEFAULTS, SCHEMA)
 
-    def listed(base, cwd):
+    def listed(base, ctx):
         """Relative file paths (to ``cwd``) under ``base``: git's list when it is a repository, else a walk."""
+        cwd = ctx.cwd
         rel = os.path.relpath(base, cwd)
         try:
             result = subprocess.run(
@@ -125,6 +127,7 @@ def register(minimal):
         ignore = set(settings["ignore"])
         found = []
         for folder, dirs, files in os.walk(base):
+            ctx.check_cancelled()
             dirs[:] = sorted(d for d in dirs if d not in ignore)
             found += [os.path.relpath(os.path.join(folder, f), cwd) for f in files]
         return sorted(found)
@@ -146,7 +149,7 @@ def register(minimal):
                 raise ValueError("max_chars must be an integer")
             limit = max(500, min(settings["max_chars"], input["max_chars"]))
 
-        files = listed(base, ctx.cwd)
+        files = listed(base, ctx)
         source = [f for f in files if os.path.splitext(f)[1].lower() in SOURCE]
         others = len(files) - len(source)
 
@@ -154,8 +157,9 @@ def register(minimal):
             return any(fnmatch.fnmatch(path, g) or path == g.rstrip("/") or path.startswith(g.rstrip("/") + "/") for g in focus)
 
         ordered = [f for f in source if focused(f)] + [f for f in source if not focused(f)]
-        blocks = []
+        blocks, failed = [], {}
         for index, path in enumerate(ordered):
+            ctx.check_cancelled()
             full = os.path.join(ctx.cwd, path)
             lines = [f"{path}:"]
             if index < settings["max_files"]:
@@ -163,8 +167,8 @@ def register(minimal):
                     if os.path.getsize(full) <= settings["max_file_bytes"]:
                         for depth, line, kind, text in symbols_of(full, os.path.splitext(path)[1].lower()):
                             lines.append(f"{'  ' * (depth + 1)}L{line} {kind} {text}")
-                except (OSError, SyntaxError, ValueError):
-                    pass
+                except (OSError, SyntaxError, ValueError) as e:  # ValueError: null bytes, recursion limits
+                    failed[path] = type(e).__name__
             blocks.append("\n".join(lines))
         out, used = [], 0
         for i, block in enumerate(blocks):
@@ -175,7 +179,14 @@ def register(minimal):
             used += len(block) + 1
         if not out:
             return "(no source files found; repo_map reads Python, JavaScript, TypeScript, Go, Rust, Java and Ruby)"
-        if others and not out[-1].startswith("["):
+        cut = out[-1].startswith("[")
+        shown = set(ordered[: len(out) - 1 if cut else len(out)])
+        failed = {path: why for path, why in failed.items() if path in shown}
+        if failed:
+            names = ", ".join(f"{path} ({why})" for path, why in list(failed.items())[:10])
+            more = f" and {len(failed) - 10} more" if len(failed) > 10 else ""
+            out.insert(len(out) - cut, f"[could not parse {len(failed)} file(s): {names}{more}]")
+        if others and not cut:
             out.append(f"(+{others} other files without symbols)")
         return "\n".join(out)
 

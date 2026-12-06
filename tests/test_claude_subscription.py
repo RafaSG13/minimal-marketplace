@@ -55,10 +55,6 @@ class ClaudeTest(ItemTest):
         super().setUp()
         self.app = self.make_app(ITEM, [])
         self.ext = sys.modules[loader.module_name(ROOT / ITEM)]
-        self.legacy = self.tmp / "legacy" / "claude-auth.json"
-        patcher = mock.patch.object(self.ext, "LEGACY_AUTH_FILE", self.legacy)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.spec = self.app.registry.providers["claude"]
         self.data = self.tmp / "home" / "data" / "global" / "claude_subscription"
 
@@ -260,12 +256,14 @@ class ClaudeTest(ItemTest):
         with self.assertRaisesRegex(RuntimeError, "Not logged in"):
             provider()
 
-    def test_a_login_kept_by_an_older_minimal_moves_into_the_data_folder(self):
-        self.legacy.parent.mkdir(parents=True)
-        self.legacy.write_text(json.dumps({"access": "a", "refresh": "r", "expires_at": 1, "email": "old@x"}))
-        self.assertEqual(self.spec.account(), "old@x")
-        self.assertFalse(self.legacy.exists())
-        self.assertTrue(self.ext.auth_file().is_file())
+    def test_a_login_in_the_old_minimal_folder_is_neither_read_nor_moved(self):
+        legacy = self.tmp / "home" / "claude-auth.json"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text(json.dumps({"access": "a", "refresh": "r", "expires_at": 1, "email": "old@x"}))
+        self.assertIsNone(self.spec.account())
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(self.ext.auth_file(), self.data / "claude-auth.json")
+        self.assertFalse(self.ext.auth_file().exists())
 
     def test_the_provider_sends_the_claude_code_identity_first(self):
         sent = {}

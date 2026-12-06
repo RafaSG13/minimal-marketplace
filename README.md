@@ -58,20 +58,20 @@ The paths below are the marketplace folders.
 | `help_overlay` | `extensions/help_overlay.py` | `/keys` (alias `/shortcuts`) lists the live key bindings and every slash command, with an optional filter. |
 | `ledger` | `extensions/ledger.py` | A sidebar panel of the heaviest tool results in the context, flagging stale reads; `/prune` drops the ones you pick and continues in a new session. |
 | `lenses` | `extensions/lenses.py` | Shortens long `bash` output (passing Python test lines, repeated lines, head and tail) and keeps the full text in `.minimal/outputs/`; limits, your own `rules`, saved folder and notes are settings, and `/lenses on\|off` or a key switch it. |
-| `loose_ends` | `extensions/loose_ends.py` | A `note` tool and backlog for what the model could not verify, noticed or left to do; `/ends` reviews it; panel, limits and wording are settings. |
 | `lsp` | `extensions/lsp.py` | The tool `lsp(action, path, line, column)`: diagnostics, definition, references, hover and a symbol outline from a language server (pyright, typescript-language-server, gopls, rust-analyzer, or your own), and the file's new errors appended to every `edit`/`write` result within a time budget (never blocks or fails the edit). Servers start on first use, one per language and project root; severity, limits and timeouts are settings. |
-| `mcp` | `extensions/mcp.py` | Uses the tools of Model Context Protocol servers (stdio) as `mcp__<server>__<tool>`: tool lists are cached so loading starts nothing, a server starts on its first call, a crashed one restarts once, every tool asks first unless the server is `trust_hints` and marks it read-only; `/mcp` lists servers, `/mcp refresh` lists them again. Servers are a deep-merged setting; a project's apply after `/trust`. |
+| `mcp` | `extensions/mcp.py` | Uses the tools of Model Context Protocol servers (stdio) as `mcp__<server>__<tool>`: tool lists are cached so loading starts nothing, a server starts on its first call, a crashed one restarts once, every tool asks first unless the server is `trust_hints` and marks it read-only; `/mcp` lists servers, `/mcp refresh` lists them again. Servers are a deep-merged setting; a project's apply after `/trust`. A server's tools appear after its first discovery and a `/reload`. |
 | `mermaid` | `extensions/mermaid.py` | Draws `mermaid` code blocks in replies as diagrams. Needs `termaid` (offered on install). |
 | `modes` | `extensions/modes.py` | Plan and build modes: investigate read-only and end with a numbered plan, approve it at the gate when you switch to build, and optionally start in a chosen mode (`/mode`, `Shift+Tab`). |
 | `pr_review` | `extensions/pr_review.py` | `/review [<pr-number> \| <base>..<head> \| --staged]` and the tool `review_changes`: one reviewer agent per lens (correctness, security, tests, maintainability) and diff chunk, limited to read-only tools; findings are checked against the diff's hunks, de-duplicated, sorted by severity and saved as a Markdown report, and for a pull request it offers to post them as a review. It spends model tokens; lenses, parallelism, chunk size, model and posting are settings. Needs `git`, and `gh` for pull requests. |
-| `retry` | `extensions/retry.py` | Retries requests that fail with rate limits, overloads or network errors, with backoff, and can switch to a fallback provider; statuses, errors and texts that count, backoff factor, messages and a live countdown next to the working indicator are settings. |
+| `retry` | `extensions/retry.py` | Retries model requests that fail with rate limits, overloads or network errors. minimal retries transient errors by default since 0.11; this adds fallback providers, extra statuses and match texts, and a live countdown next to the working indicator. |
 | `scope_fence` | `extensions/scope_fence.py` | Blocks edits outside the paths you declare, or over a diff budget (`/fence`); messages, exemptions and the budget are settings, with an optional status-line segment and key. |
-| `sandbox` | `extensions/sandbox.py` | Runs every `bash` call of the model in an OS sandbox through minimal's command wrapper: reads everywhere except `deny_read` (`~/.ssh`, `~/.aws`, `~/.config/gh`, minimal's keys), writes only in the project, the temp folder and `extra_write`, network off unless `network = "allow"`. Backends `sandbox-exec` (macOS), `bwrap` (Linux) and `docker` (explicit); with none installed bash is refused, never run unsandboxed. `/sandbox` shows the policy, `/sandbox test` proves it. |
+| `sandbox` | `extensions/sandbox.py` | Runs every `bash` call of the model in an OS sandbox through minimal's command wrapper: reads everywhere except `deny_read` (`~/.ssh`, `~/.aws`, `~/.config/gh`, minimal's keys), writes only in the project, the temp folder and `extra_write`, network off unless `network = "allow"`. Backends `sandbox-exec` (macOS), `bwrap` (Linux) and `docker` (explicit); with none installed bash is refused, never run unsandboxed. `/sandbox` shows the policy, `/sandbox test` proves it. It covers the model's `bash` only: the `read`, `write` and `edit` tools and extensions' own processes stay outside it. |
 | `skills` | `extensions/skills.py` | Skills: `<name>/SKILL.md` folders under `~/.minimal/skills/` (and a trusted project's `.minimal/skills/`) listed in the system prompt by name and description and loaded by the model with the `skill` tool; `/skills` lists or shows them. Invalid skills are skipped with a warning. |
 | `term_title` | `extensions/term_title.py` | Names your terminal window or tab `minimal: <project> [idle\|working]` and puts the old title back on exit. |
 | `theme_builder` | `extensions/theme_builder.py` | `/theme_builder <name> <#rrggbb> [dark\|light]` builds a full theme from one accent colour and keeps it across restarts; contrast and hue are settings, and `list`, `delete` and `export` manage the saved themes. |
 | `tripwire` | `extensions/tripwire.py` | Re-runs your invariant commands (from `/tripwire` or the `commands` setting) after file changes and tells the model which call broke them; shows progress and can notify when one starts failing. |
 | `tui_tools` | `extensions/tui_tools.py` | Runs terminal UIs inside minimal: `/lazygit`, `/lazydocker`, `/yazi`, `/btop`, `/k9s`, `/gh-dash`, `/tig`, `/gitui`, `/lazysql`, `/harlequin`, `/rainfrog`, `/posting`, `/atac`, `/oxker`, `/trippy`, `/bottom`, `/atuin`, `/glow`, `/fzf` (those found on PATH) and your own tools; `/tui` lists them with install hints, says what a git tool changed and puts the files yazi or fzf picked in your message box (`chooser_to_draft`); `/edit` (and an `editor_key`) edits your message in `$EDITOR`; `tell_model` tells the model once that you committed or switched branch, or which files you picked; a key can run a tool directly and a project can add tools. |
+| `worklog` | `extensions/worklog.py` | A `plan` checklist and a `note` backlog of loose ends in one panel, kept per project; `/worklog` (alias `/ends`) shows the plan and closes the finished loose ends; panel, glyphs, styles, limits and wording are settings. |
 
 ### Tools
 
@@ -86,8 +86,7 @@ The paths below are the marketplace folders.
 | `tools/git` | `tools/git.py` | Git tools for the model: `git_status`, `git_diff`, `git_log`, `git_show`, `git_blame`, `git_branch` (read-only, parallel, no prompt) and `git_add`, `git_commit`, `git_switch` (they ask first; no amend, no `--no-verify`, no history rewriting). Output clipping, timeout, log length, a commit trailer and `mutations` (false removes the three writers) are settings. Needs `git`. |
 | `tools/repo_map` | `tools/repo_map.py` | `repo_map`: a compact map of the codebase for the model (each source file with its classes, functions and line numbers; Python by `ast`, JS/TS, Go, Rust, Java and Ruby by regular expression), with `focus` paths first and a size cut. No dependencies; read-only. |
 | `tools/run_tests` | `tools/run_tests.py` | `run_tests`: detects pytest, unittest, npm/yarn/pnpm, go or cargo (with `uv run` when there is a lockfile) and returns the exit status, the parsed failing tests and the end of the output; asks first. `command`, timeout and limits are settings. |
-| `tools/web_fetch` | `tools/web_fetch.py` | `web_fetch`: reads a URL as Markdown (HTML), pretty JSON or text; 5 redirects, 2 MB, no loopback/private/link-local hosts unless `allow_private`. Complements `web_search`; stdlib only, read-only. |
-| `tools/web_search` | `tools/web_search.py` | Web search through the Brave Search API; parallel (read-only) calls, result count, timeout, clipping, an output cap (`max_chars`), locale and safe search are settings; a missing or rejected key says how to set it. Needs `BRAVE_API_KEY`. |
+| `tools/web` | `tools/web.py` | Searches the web with Brave Search (`web_search`) and reads a page as Markdown, JSON or text (`web_fetch`); one set of timeout, size and User-Agent settings. |
 
 ### Themes
 
@@ -98,47 +97,37 @@ Install them from `/ext` → Themes and switch with `/theme`.
 | `themes/accessible_themes` | `themes/accessible_themes.py` | High-contrast dark and light themes, every text colour at least 4.5:1 (WCAG AA); per-colour `overrides`. |
 | `themes/amber` | `themes/amber.py` | Dark palette with a yellow accent. |
 | `themes/ayu_mirage` | `themes/ayu_mirage.py` | Ayu Mirage: the soft slate-blue Ayu dark theme with an orange accent. |
-| `themes/catppuccin` | `themes/catppuccin.py` | Mocha: a soft pastel dark theme with a mauve accent. |
-| `themes/catppuccin_latte` | `themes/catppuccin_latte.py` | The light Catppuccin flavour, warm and creamy with a mauve accent. |
+| `themes/catppuccin` | `themes/catppuccin.py` | Catppuccin: Mocha, a soft pastel dark theme with a mauve accent, and Latte, the light flavour (`catppuccin`, `catppuccin_latte`). |
+| `themes/classic` | `themes/classic.py` | Classic: a neutral editor palette with a blue accent, dark and light (`dark`, `light`). |
 | `themes/cyberpunk` | `themes/cyberpunk.py` | Near-black violet with neon pink and cyan. |
-| `themes/dark` | `themes/dark.py` | A neutral dark editor palette with a blue accent. |
 | `themes/dracula` | `themes/dracula.py` | The classic purple-and-pink dark theme. |
 | `themes/everforest` | `themes/everforest.py` | Everforest: comfortable green-tinted dark theme with warm, low-glare colours. |
 | `themes/forest` | `themes/forest.py` | Calm dark green with moss and sage tones. |
-| `themes/github_dark` | `themes/github_dark.py` | GitHub Dark: the github.com dark palette with a blue accent. |
-| `themes/github_light` | `themes/github_light.py` | GitHub Light: the github.com light palette with a blue accent. |
+| `themes/github` | `themes/github.py` | GitHub: the github.com dark and light palettes with a blue accent (`github_dark`, `github_light`). |
 | `themes/gruvbox` | `themes/gruvbox.py` | Retro dark theme with warm, earthy colours and a yellow accent. |
 | `themes/kanagawa` | `themes/kanagawa.py` | Kanagawa: dark theme inspired by Hokusai's Great Wave, with ink and wave tones. |
-| `themes/light` | `themes/light.py` | A light editor palette with a blue accent. |
 | `themes/monokai` | `themes/monokai.py` | Monokai: the vivid Sublime Text dark theme with a green accent. |
 | `themes/nord` | `themes/nord.py` | Arctic, north-bluish dark theme. |
 | `themes/one_dark` | `themes/one_dark.py` | One Dark: Atom's classic dark theme with a cyan accent. |
-| `themes/rose_pine` | `themes/rose_pine.py` | Rosé Pine: soft dark theme with muted pastels and a rose accent. |
-| `themes/rose_pine_dawn` | `themes/rose_pine_dawn.py` | Rosé Pine Dawn: the light Rosé Pine, warm parchment with a pine accent. |
-| `themes/solarized_dark` | `themes/solarized_dark.py` | Solarized Dark: Ethan Schoonover's precision dark theme with a blue accent. |
-| `themes/solarized_light` | `themes/solarized_light.py` | Solarized Light: Ethan Schoonover's precision light theme with a blue accent. |
+| `themes/rose_pine` | `themes/rose_pine.py` | Rosé Pine: a soft dark theme with muted pastels and a rose accent, and Dawn, the light variant on warm parchment (`rose_pine`, `rose_pine_dawn`). |
+| `themes/solarized` | `themes/solarized.py` | Solarized: Ethan Schoonover's precision palette, dark and light, with a blue accent (`solarized_dark`, `solarized_light`). |
 | `themes/tokyo_night` | `themes/tokyo_night.py` | Deep blue-violet dark theme inspired by Tokyo city lights. |
 
 ### Widgets
 
 | Item | Path | What it does |
 | ---- | ---- | ------------ |
-| `widgets/agent_monitor` | `widgets/agent_monitor.py` | Live agent tree in the sidebar (status, model, calls, elapsed) and `/agents` to inspect any agent and interrupt a running one. |
+| `widgets/agent_monitor` | `widgets/agent_monitor.py` | Live agent tree in the sidebar (status, model, calls, elapsed), an Activity section (each turn's tool calls as marks, calls per tool as bars) and `/agents` to inspect any agent and interrupt a running one. |
 | `widgets/callouts` | `widgets/callouts.py` | Renders GitHub alert blockquotes (`> [!NOTE]`, `[!WARNING]`, …) as coloured callouts. |
-| `widgets/context_gauge` | `widgets/context_gauge.py` | A one-line bar of how full the context window is (the model's real window), with the prompt-cache hit rate; glyphs, thresholds and limits are settings. |
-| `widgets/diff_panel` | `widgets/diff_panel.py` | Sidebar panel with a compact coloured diff (+n −m per file) of the files the model edited or wrote this turn; `/diff` prints the full unified diff. |
+| `widgets/changes` | `widgets/changes.py` | One sidebar panel for the session's changes: files read, edited and written with +/− and a diff bar, the coloured diff of this turn's `edit`/`write` calls, and files other tools changed (`bash`, `fs_*`, `git_*`…) picked up from the git state at turn end; `/diff` opens the whole diff in an overlay. |
 | `widgets/errors_panel` | `widgets/errors_panel.py` | A sidebar panel with the session's last tool and provider errors, repeat counts, and `/errors clear`. |
-| `widgets/files_touched` | `widgets/files_touched.py` | Files read, edited and written this session, with added and removed lines. |
 | `widgets/git_panel` | `widgets/git_panel.py` | Branch, ahead/behind, staged/unstaged/untracked counts and per-file diff stats, with the project name on top (`show_project`); every part, glyph and style is a setting. Replaces `widgets/project_badge`. |
-| `widgets/live_activity` | `widgets/live_activity.py` | The tool running now, its elapsed time and the turn's call count. |
 | `widgets/logo` | `widgets/logo.py` | A pixel-art M and the minimal wordmark in the welcome header, optionally with a gradient flowing across it (`animate`); text, colours, alignment and shadow are settings. Replaces `widgets/animated_logo`. |
-| `widgets/model_picker` | `widgets/model_picker.py` | `/model` opens a list of the models your provider really offers; favourites and hidden models are settings. |
-| `widgets/plan_board` | `widgets/plan_board.py` | A `plan` tool the model keeps updated, shown as a checklist with a progress bar. |
-| `widgets/statusline_kit` | `widgets/statusline_kit.py` | Choose which extra status-line segments go on the left and on the right and in what order (session title, turns, token usage, model, folder, git branch) with your own labels, glyphs and styles. |
-| `widgets/style_pack` | `widgets/style_pack.py` | Coloured gutters, a rounded composer and a compact or cozy density, written as CSS (`register_css`) with a setting for each. |
-| `widgets/token_sparkline` | `widgets/token_sparkline.py` | Input tokens per request as a sparkline, session totals and an estimated cost in the status line; glyphs, styles, cost format and prices are settings. |
-| `widgets/tool_timeline` | `widgets/tool_timeline.py` | Each turn's tool calls as coloured marks, and calls per tool as bars. |
-| `widgets/transcript_minimap` | `widgets/transcript_minimap.py` | One coloured cell per transcript block; click one to scroll to it. |
+| `widgets/model_picker` | `widgets/model_picker.py` | `/model` opens a filterable list of the models your provider really offers; favourites, hidden models and sort are settings. |
+| `widgets/statusline_kit` | `widgets/statusline_kit.py` | Extra status-line segments (session title, turns, token usage), their order and side, with your own labels, glyphs and styles. |
+| `widgets/style_pack` | `widgets/style_pack.py` | Coloured gutters and a rounded composer, written as CSS (`register_css`) with a setting for each. |
+| `widgets/transcript_minimap` | `widgets/transcript_minimap.py` | One coloured cell per message; click one to scroll to it. |
+| `widgets/usage` | `widgets/usage.py` | One panel with the context gauge and prompt-cache hit rate, an input-token sparkline and the session's token totals, plus a `cost` status segment; each request is priced from the model that answered it, and the price table is the `prices` setting. |
 
 ### Retired
 
@@ -146,6 +135,24 @@ Items that were merged into another or dropped stay here for one release as tomb
 
 | Item | Path | Why |
 | ---- | ---- | --- |
+| `widgets/files_touched` | `widgets/files_touched.py` | merged into widgets/changes, install it with /ext |
+| `widgets/diff_panel` | `widgets/diff_panel.py` | merged into widgets/changes, install it with /ext |
+| `widgets/context_gauge` | `widgets/context_gauge.py` | merged into widgets/usage, install it with /ext |
+| `widgets/token_sparkline` | `widgets/token_sparkline.py` | merged into widgets/usage, install it with /ext |
+| `widgets/plan_board` | `widgets/plan_board.py` | merged into worklog, install it with /ext |
+| `loose_ends` | `extensions/loose_ends.py` | merged into worklog, install it with /ext |
+| `tools/web_search` | `tools/web_search.py` | merged into tools/web, install it with /ext |
+| `tools/web_fetch` | `tools/web_fetch.py` | merged into tools/web, install it with /ext |
+| `widgets/tool_timeline` | `widgets/tool_timeline.py` | merged into widgets/agent_monitor, install it with /ext |
+| `widgets/live_activity` | `widgets/live_activity.py` | the running tool and its elapsed time are in minimal's working indicator |
+| `themes/catppuccin_latte` | `themes/catppuccin_latte.py` | merged into themes/catppuccin, install it with /ext |
+| `themes/rose_pine_dawn` | `themes/rose_pine_dawn.py` | merged into themes/rose_pine, install it with /ext |
+| `themes/solarized_dark` | `themes/solarized_dark.py` | merged into themes/solarized, install it with /ext |
+| `themes/solarized_light` | `themes/solarized_light.py` | merged into themes/solarized, install it with /ext |
+| `themes/github_dark` | `themes/github_dark.py` | merged into themes/github, install it with /ext |
+| `themes/github_light` | `themes/github_light.py` | merged into themes/github, install it with /ext |
+| `themes/dark` | `themes/dark.py` | merged into themes/classic, install it with /ext |
+| `themes/light` | `themes/light.py` | merged into themes/classic, install it with /ext |
 
 ## Writing an item
 

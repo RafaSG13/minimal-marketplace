@@ -6,7 +6,7 @@ import re
 
 from minimal.api import WIDGET_AREAS
 
-__version__ = "1.2"
+__version__ = "1.3"
 __api__ = "2.3"
 __tags__ = ["diagnostics", "ui"]
 
@@ -95,12 +95,6 @@ def format_rows(entries: list[dict], limit: int, width: int, newest_first: bool 
     return lines
 
 
-def _poke(ctx) -> None:
-    invalidate = getattr(ctx, "invalidate", None)
-    if invalidate is not None:
-        invalidate()
-
-
 def register(minimal):
     settings = minimal.declare_settings(DEFAULTS, SCHEMA)
     if not settings["enabled"]:
@@ -114,18 +108,18 @@ def register(minimal):
             text = f"{event['name']} {clean(event['output'])}"
             if not any(pattern.search(text) for pattern in ignore):
                 record(entries, event["name"], event["output"], settings["max"], settings["keep"])
-                _poke(event.get("ctx"))
+                event["ctx"].invalidate()
 
     @minimal.on("provider_error")
     def provider_error(event):
         if settings["include_provider"]:
             error = event["error"]
             record(entries, "provider", f"{type(error).__name__}: {error}", settings["max"], settings["keep"])
-            _poke(event.get("ctx"))
+            event["ctx"].invalidate()
 
     minimal.on("session_switch", lambda event: entries.clear())
     minimal.register_panel(
-        "errors",
+        "errors_panel",
         lambda ctx: format_rows(entries, settings["max"], settings["width"], settings["newest_first"]),
         area=settings["area"],
         order=settings["order"],
@@ -139,4 +133,5 @@ def register(minimal):
             print(f"{len(entries)} error(s) listed. Use /errors clear to forget them.")
             return
         entries.clear()
+        ctx.invalidate()
         print("Errors cleared.")

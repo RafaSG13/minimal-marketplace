@@ -18,7 +18,7 @@ import stat as statmod
 import subprocess
 import time
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["files"]
 
@@ -45,6 +45,15 @@ def _clip(text, limit, how):
     if len(text) <= limit:
         return text
     return f"{text[:limit]}\n[clipped {len(text) - limit} chars; {how}]"
+
+
+def _unlisted(errors, root):
+    """A note naming the folders that could not be listed (``errors``: ``OSError`` s), or ``""``."""
+    if not errors:
+        return ""
+    shown = ", ".join(f"{os.path.relpath(e.filename, root) if e.filename else '?'} ({e.strerror or type(e).__name__})" for e in errors[:5])
+    more = f" and {len(errors) - 5} more" if len(errors) > 5 else ""
+    return f"\n[could not list {len(errors)} folder(s): {shown}{more}]"
 
 
 def _int(input, key, default, low, high):
@@ -97,14 +106,16 @@ def register(minimal):
             return "the .git folder"
         return None
 
-    def walk(base, depth, ignore, dirs_only=False):
-        """``(relative parts, is_dir)`` of the entries under ``base`` up to ``depth`` levels, sorted dirs first."""
+    def walk(base, depth, ignore, errors, dirs_only=False):
+        """``(relative parts, is_dir)`` of the entries under ``base`` up to ``depth`` levels, sorted dirs first;
+        the ``OSError`` of each folder that could not be listed goes to ``errors``."""
         found = []
 
         def go(folder, parts):
             try:
                 names = sorted(os.listdir(folder))
-            except OSError:
+            except OSError as e:
+                errors.append(e)
                 return
             dirs = [n for n in names if os.path.isdir(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))]
             files = [n for n in names if n not in dirs]
@@ -144,6 +155,7 @@ def register(minimal):
         dirs_only = bool(input.get("dirs_only"))
         rel = os.path.relpath(real, os.path.realpath(ctx.cwd))
         files = listed_by_git(ctx, rel) if not rel.startswith("..") else None
+        errors = []
         if files is not None:
             seen = set()
             for f in files:
@@ -155,16 +167,16 @@ def register(minimal):
             entries = sorted(seen, key=_order)
             entries = [e for e in entries if e[1] or not dirs_only]
         else:
-            entries = walk(real, depth, set(settings["ignore"]), dirs_only)
+            entries = walk(real, depth, set(settings["ignore"]), errors, dirs_only)
             entries.sort(key=_order)
         lines = [f"{base_input}/" if base_input != "." else "./"]
         for parts, is_dir in entries[:limit]:
             lines.append("  " * len(parts) + parts[-1] + ("/" if is_dir else ""))
         if len(entries) > limit:
             lines.append(f"[{len(entries) - limit} more entries; narrow path or depth]")
-        elif not entries:
+        elif not entries and not errors:
             lines.append("  (empty)")
-        return _clip("\n".join(lines), settings["max_chars"], "narrow path or depth")
+        return _clip("\n".join(lines), settings["max_chars"], "narrow path or depth") + _unlisted(errors, real)
 
     def stat(input, ctx):
         lines = []
@@ -222,8 +234,8 @@ def register(minimal):
         days = input.get("modified_within_days")
         cutoff = None if days is None else time.time() - float(days) * 86400
         ignore = set(settings["ignore"])
-        matches, more = [], False
-        for folder, dirs, files in os.walk(real):
+        matches, more, errors = [], False, []
+        for folder, dirs, files in os.walk(real, onerror=errors.append):
             dirs[:] = sorted(d for d in dirs if d not in ignore)
             candidates = [(d, True) for d in dirs] + [(f, False) for f in sorted(files)]
             for name, is_dir in candidates:
@@ -247,11 +259,11 @@ def register(minimal):
             if more:
                 break
         if not matches:
-            return "(no matches)"
+            return "(no matches)" + _unlisted(errors, real)
         out = "\n".join(matches)
         if more:
             out += f"\n[more matches; narrow path or name, or raise limit above {limit}]"
-        return _clip(out, settings["max_chars"], "narrow path or name")
+        return _clip(out, settings["max_chars"], "narrow path or name") + _unlisted(errors, real)
 
     def mkdir(input, ctx):
         _, real = resolve(ctx, input.get("path"))
@@ -285,9 +297,26 @@ def register(minimal):
 
     def move(input, ctx):
         src, dest = prepare(input, ctx, "move")
-        if os.path.lexists(dest):
-            os.remove(dest)
-        shutil.move(src, dest)
+        if os.path.lexists(dest):  # overwrite: stage the move beside dest so a failure leaves dest untouched
+            staged = f"{dest}.moving-{os.getpid()}"
+            while os.path.lexists(staged):
+                staged += "x"
+            try:
+                shutil.move(src, staged)
+            except BaseException:
+                if os.path.lexists(staged) and os.path.lexists(src):  # a half-made copy; the source is still whole
+                    if os.path.isdir(staged) and not os.path.islink(staged):
+                        shutil.rmtree(staged, ignore_errors=True)
+                    else:
+                        os.remove(staged)
+                raise
+            try:
+                os.replace(staged, dest)
+            except OSError:  # a folder replacing a file: the data is already moved, so removing the file loses nothing
+                os.remove(dest)
+                os.rename(staged, dest)
+        else:
+            shutil.move(src, dest)
         return f"moved {input['src']} -> {input['dest']}"
 
     def copy(input, ctx):

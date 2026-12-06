@@ -12,7 +12,7 @@ set the timeout, how much output is kept, a debounce, the notes the model sees,
 progress and failure notices, and the panel.
 """
 
-__version__ = "2.8"
+__version__ = "2.10"
 __api__ = "2.4"
 __tags__ = ["safety", "diagnostics"]
 
@@ -27,8 +27,6 @@ from pathlib import Path
 from minimal.api import WIDGET_AREAS
 
 GIT_SCOPE = ("--", ".", ":(exclude).minimal")
-SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
-"""Variables no child process of the tripwire gets: the model's keys must not reach a repository's scripts."""
 USAGE = "usage: /tripwire add <command> | rm <n> | run"
 
 BROKE_NOTE = '[tripwire] "{cmd}" was passing before this call and fails now:\n{tail}'
@@ -93,15 +91,17 @@ SCHEMA = {
 }
 
 
-STATE_FILE = None
+_data_dir = None
+"""This extension's ``minimal.data_dir``, set by :func:`register`; the folder is created on first use, not at load."""
 
 
-def _env(git=False):
-    """The environment of a child: ours without ``SECRET_ENV``; for git also no prompts, pager or colour."""
-    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
-    if git:
-        env.update(GIT_TERMINAL_PROMPT="0", PAGER="cat", GIT_PAGER="cat", NO_COLOR="1")
-    return env
+def _state_file():
+    return _data_dir() / "state.json"
+
+
+def _env():
+    """The environment of a child: ours without ``SECRET_ENV`` (the model's keys must not reach a repository's scripts)."""
+    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
 
 
 def check_settings(settings):
@@ -130,23 +130,36 @@ def check_settings(settings):
     return fixed, problems
 
 
-def _git(cwd, *args):
-    """``git`` output, or ``None`` if it failed. ``core.fsmonitor`` is off: a repository's own config must not run a
-    program just because we looked at its status."""
+# --- vendored git ---
+SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
+"""Variables a child process never inherits."""
+
+
+def _git(cwd, *args, timeout=10, optional_locks=True):
+    """``git`` output, or ``None`` if it failed, timed out or git is missing.
+
+    ``core.fsmonitor`` is off: a repository's own config must not run a program because we looked at its status. The
+    child gets no secret keys, prompts, pager or colour; ``optional_locks=False`` adds ``--no-optional-locks`` for
+    callers that poll, so looking never rewrites the index.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+    env.update(GIT_TERMINAL_PROMPT="0", PAGER="cat", GIT_PAGER="cat", NO_COLOR="1")
+    argv = ["git", "-c", "core.fsmonitor=false", *([] if optional_locks else ["--no-optional-locks"]), *args]
     try:
-        r = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", *args],
+        result = subprocess.run(
+            argv,
             cwd=cwd,
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=10,
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
-            env=_env(git=True),
+            env=env,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.SubprocessError):
         return None
-    return r.stdout if r.returncode == 0 else None
+    return result.stdout if result.returncode == 0 else None
+# --- end vendored git ---
 
 
 def _load(path, default):
@@ -157,10 +170,12 @@ def _load(path, default):
 
 
 def _save(root, data):
-    path = STATE_FILE
+    path = _state_file()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.write_text(json.dumps({**data, "project": str(Path(root).resolve())}, indent=2), encoding="utf-8")
-    path.chmod(0o600)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({**data, "project": str(Path(root).resolve())}, indent=2), encoding="utf-8")
+    tmp.chmod(0o600)
+    os.replace(tmp, path)
 
 
 def _state():
@@ -169,12 +184,13 @@ def _state():
     Raises:
         ValueError: if the state file exists but cannot be read; the invariants must not silently stop guarding.
     """
-    if not STATE_FILE.exists():
+    path = _state_file()
+    if not path.exists():
         return {"wires": [], "edits_since_green": 0}
-    data = _load(STATE_FILE, None)
+    data = _load(path, None)
     if not isinstance(data, dict) or not isinstance(data.get("wires"), list):
         raise ValueError(
-            f"the tripwire state file {STATE_FILE} is unreadable; delete it to start over "
+            f"the tripwire state file {path} is unreadable; delete it to start over "
             "(your invariants in it are lost; ones from the commands setting come back)"
         )
     data.setdefault("edits_since_green", 0)
@@ -261,7 +277,7 @@ class TripwireWidget:
         try:
             state = self.view()
         except ValueError:
-            return f"{self.settings['fail_glyph']} tripwire state unreadable: delete {STATE_FILE}"
+            return f"{self.settings['fail_glyph']} tripwire state unreadable: delete {_state_file()}"
         wires = state["wires"]
         if not wires:
             return None
@@ -276,14 +292,14 @@ class TripwireWidget:
 
 
 def register(minimal):
-    global STATE_FILE
+    global _data_dir
     settings = minimal.declare_settings(DEFAULTS, SCHEMA)
     if not settings["enabled"]:
         return
     settings, problems = check_settings(settings)
     for problem in problems:
         minimal.report_problem(problem)
-    STATE_FILE = minimal.data_dir() / "state.json"
+    _data_dir = minimal.data_dir
     commands = [c.strip() for c in dict.fromkeys(settings["commands"])]
     mem = {"fp": None, "last": None, "booted": False}
 
@@ -304,8 +320,8 @@ def register(minimal):
             hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16] + ".json"
         )
         try:
-            if legacy.is_file() and not STATE_FILE.exists():
-                legacy.replace(STATE_FILE)
+            if legacy.is_file() and not _state_file().exists():
+                legacy.replace(_state_file())
         except OSError:
             pass
         try:
@@ -368,6 +384,17 @@ def register(minimal):
 
     minimal.on("tool_call", before_call)
 
+    def can_change_files(event):
+        """Whether the call just finished may have changed files: false for a tool that is ``read_only`` (for this input)."""
+        ctx = event["ctx"]
+        check = getattr(ctx.tools.get(event["name"]), "read_only", False)
+        if callable(check):
+            try:
+                return not check(event["input"], ctx)
+            except Exception:
+                return True
+        return not check
+
     def after_call(event):
         root = Path(event["ctx"].cwd)
         boot(root)
@@ -379,10 +406,15 @@ def register(minimal):
         wires = state["wires"]
         if not wires:
             return None
-        fp = _fingerprint(root)
         changed = event["name"] in ("write", "edit") and not event["is_error"]
-        if not changed and not (fp is not None and fp != mem["fp"]):
-            return None
+        if not changed:
+            if not can_change_files(event):
+                return None  # a read-only call cannot have changed anything: no git needed
+            fp = _fingerprint(root)
+            if fp is None or fp == mem["fp"]:
+                return None
+        else:
+            fp = _fingerprint(root)
         debounce = settings["debounce"]
         if debounce and mem["last"] is not None and time.monotonic() - mem["last"] < debounce:
             return None

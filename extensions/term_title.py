@@ -1,4 +1,8 @@
-"""Terminal title: names the terminal window or tab from a template (default "minimal: <project> [idle|working]") and restores it on exit."""
+"""Terminal title: names the terminal window or tab from a template (default "minimal: <project> [idle|working]") and restores it on exit.
+
+It writes the title escape sequences through Textual's private ``app._driver`` (its writer thread, so they never
+interleave with Textual's own output) until ``ctx.ui.set_terminal_title`` exists.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,7 @@ from pathlib import Path
 
 from textual.widgets import Static
 
-__version__ = "1.3"
+__version__ = "1.5"
 __api__ = "2.4"
 __tags__ = ["ui"]
 
@@ -63,9 +67,12 @@ POP = "\x1b[23;0t"
 """Bring back the title saved by PUSH."""
 
 
-def clean(text: object) -> str:
-    """``text`` as one printable line: control characters (the ones that would end or inject an escape sequence) become spaces."""
-    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
+# --- vendored clean ---
+def clean(text, width=None):
+    """``text`` as one printable line (control characters become spaces), cut with ``…`` beyond ``width``."""
+    out = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
+    return out if width is None or len(out) <= width else out[: max(width - 1, 0)].rstrip() + "…"
+# --- end vendored clean ---
 
 
 def check_template(template: str) -> None:

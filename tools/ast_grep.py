@@ -18,7 +18,7 @@ import subprocess
 import threading
 import time
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["search"]
 
@@ -32,6 +32,7 @@ SCHEMA = {
 
 INSTALL = "brew install ast-grep"
 
+# --- vendored runner ---
 SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
 """Variables a child process never inherits."""
 CAPTURE = 1_000_000
@@ -110,6 +111,7 @@ def _run(argv, cwd, timeout, ctx, env=None, stdin=None):
 
 def _decode(chunks):
     return b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
+# --- end vendored runner ---
 
 
 def _clip(text, limit, how):
@@ -165,15 +167,18 @@ def register(minimal):
             raise ValueError("limit must be an integer")
         limit = max(1, min(settings["limit"] * 10, limit))
         out = ast_grep([*args, "--json=stream"], paths, ctx)
-        matches = []
+        matches, bad = [], []
         for line in out.splitlines():
             if line.strip():
                 try:
                     matches.append(json.loads(line))
                 except ValueError:
-                    continue
+                    bad.append(line.strip())
+        note = ""
+        if bad:
+            note = f"\n[{len(bad)} unparsable line(s) of ast-grep output left out; first: {bad[0][:120]!r}]"
         if not matches:
-            return "(no matches)"
+            return "(no matches)" + note
         rows = []
         for m in matches[:limit]:
             start = (m.get("range") or {}).get("start") or {}
@@ -181,7 +186,7 @@ def register(minimal):
             rows.append(f"{m.get('file', '?')}:{start.get('line', 0) + 1}:{start.get('column', 0) + 1}  {first}")
         if len(matches) > limit:
             rows.append(f"[{len(matches) - limit} more matches; narrow paths or the pattern, or raise limit]")
-        return _clip("\n".join(rows), settings["max_chars"], "narrow paths or the pattern")
+        return _clip("\n".join(rows), settings["max_chars"], "narrow paths or the pattern") + note
 
     def rewrite(input, ctx):
         args, paths = base_args(input, ctx, True)
@@ -231,4 +236,5 @@ def register(minimal):
         },
         read_only=lambda input, ctx: not input.get("apply"),
         confirm=lambda input, ctx: bool(input.get("apply")),
+        subject_key="pattern",
     )

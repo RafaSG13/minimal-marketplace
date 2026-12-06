@@ -18,7 +18,7 @@ import subprocess
 import threading
 import time
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["docker"]
 
@@ -37,6 +37,7 @@ COMPOSE_READ = ("ps", "config", "logs")
 COMPOSE_ACTIONS = ("ps", "config", "logs", "up", "down", "restart", "stop", "start", "build")
 INSTALL = "Docker Desktop or brew install --cask docker"
 
+# --- vendored runner ---
 SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
 """Variables a child process never inherits."""
 CAPTURE = 1_000_000
@@ -115,6 +116,7 @@ def _run(argv, cwd, timeout, ctx, env=None, stdin=None):
 
 def _decode(chunks):
     return b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
+# --- end vendored runner ---
 
 
 def _clip(text, limit, how):
@@ -259,7 +261,11 @@ def register(minimal):
         action = input.get("action")
         if action not in ("start", "stop", "restart"):
             raise ValueError("action must be start, stop or restart (there is no rm or kill here)")
-        names = _names("containers", input.get("containers"))
+        names = []
+        if "container" in input:
+            names.append(_name("container", input["container"]))
+        if "containers" in input or not names:
+            names.extend(_names("containers", input.get("containers")))
         docker([action, *names], ctx, how=None)
         return f"{action}: {', '.join(names)}"
 
@@ -330,11 +336,17 @@ def register(minimal):
     minimal.register_tool(
         "docker_container",
         container,
-        "Start, stop or restart containers (never remove or kill them).",
+        "Start, stop or restart containers (never remove or kill them). Pass one name as `container` "
+        "(what permission rules `docker_container(name)` match) or several as `containers`.",
         {
             "type": "object",
-            "properties": {"action": {**S, "enum": ["start", "stop", "restart"]}, "containers": {"type": "array", "items": S}},
-            "required": ["action", "containers"],
+            "properties": {
+                "action": {**S, "enum": ["start", "stop", "restart"]},
+                "container": S,
+                "containers": {"type": "array", "items": S},
+            },
+            "required": ["action"],
         },
         confirm=True,
+        subject_key="container",
     )

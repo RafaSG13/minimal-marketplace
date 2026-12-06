@@ -48,7 +48,7 @@ class CheckItemsGateTest(unittest.TestCase):
         self.assertTrue(done.stdout.startswith("ok:"))
 
     def test_every_theme_item_is_read_without_importing_it(self):
-        found = {item.stem: self.module.theme_palettes((self.module.ROOT / item).read_text()) for item in self.module.items() if item.parts[0] == "themes"}
+        found = {item.stem: self.module.theme_palettes((self.module.ROOT / item).read_text()) for item in self.module.items() if item.parts[0] == "themes" and not self.module.is_tombstone(item)}
         self.assertEqual(len(found["accessible_themes"]), 2)
         for stem, palettes in found.items():
             self.assertTrue(palettes, stem)
@@ -199,6 +199,15 @@ class GateRulesTest(unittest.TestCase):
         code, out = self.gate()
         self.assertEqual(code, 1)
         self.assertIn("widgets/new.py: vendored block 'clip' differs from scripts/vendored/clip.py", out)
+
+    def test_the_vendored_tags_file_must_define_the_gates_tags(self):
+        (self.root / "scripts" / "vendored").mkdir()
+        self.write("scripts/vendored/tags.py", f"TAGS = {tuple(self.module.TAGS)!r}\n")
+        self.assertEqual(self.gate()[0], 0)
+        self.write("scripts/vendored/tags.py", 'TAGS = ("git",)\n')
+        code, out = self.gate()
+        self.assertEqual(code, 1)
+        self.assertIn("scripts/vendored/tags.py: TAGS must equal TAGS", out)
 
     def test_an_item_without_tests_fails_unless_it_is_a_tombstone(self):
         (self.root / "tests" / "test_new.py").unlink()

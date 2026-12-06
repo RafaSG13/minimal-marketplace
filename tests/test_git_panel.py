@@ -4,11 +4,13 @@ and the real panel in a repository."""
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import threading
 import time
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 
 from minimal.api import GitInfo
@@ -255,6 +257,18 @@ class GitPanelTest(ItemTest, unittest.IsolatedAsyncioTestCase):
             self.module.read_numstat(str(self.tmp)), {"a.txt": (1, 0), "b.bin": None}
         )
 
+    def test_the_numstat_child_gets_no_keys_prompts_or_fsmonitor_and_a_missing_git_is_no_stats(self):
+        log = self.tmp / "git.log"
+        self.fake_bin("git", f'#!/bin/sh\n{{ echo "$@"; env; }} > "{log}"\nexit 0\n')
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k1"}):
+            self.assertEqual(self.module.read_numstat(str(self.tmp)), {})
+        lines = log.read_text().splitlines()
+        self.assertEqual(lines[0], "-c core.fsmonitor=false --no-optional-locks diff --numstat --no-renames -z HEAD")
+        self.assertFalse(any(line.startswith("ANTHROPIC_API_KEY=") for line in lines))
+        self.assertIn("GIT_TERMINAL_PROMPT=0", lines)
+        with mock.patch.dict(os.environ, {"PATH": ""}):
+            self.assertEqual(self.module.read_numstat(str(self.tmp)), {})
+
     def test_stats_thread_invalidates_only_on_change_and_stops(self):
         reads = []
         values = [{}, {"a": (1, 1)}, {"a": (1, 1)}, {"a": (2, 1)}]
@@ -278,11 +292,33 @@ class GitPanelTest(ItemTest, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats.value, {"a": (2, 1)})
         self.assertEqual(len(invalidated), 2)  # {} -> {} is no change; two real changes
         stats.stop()
-        stats.thread.join(1)
         self.assertFalse(stats.thread.is_alive())
         seen = len(reads)
         time.sleep(0.05)
         self.assertEqual(len(reads), seen)
+
+    def test_stop_joins_the_thread_even_in_the_middle_of_a_read(self):
+        started, release = threading.Event(), threading.Event()
+
+        def read(cwd):
+            started.set()
+            release.wait(2)
+            return {}
+
+        ctx = SimpleNamespace(git=lambda: GitInfo("main", dirty=True), cwd="/x", invalidate=lambda: None)
+        stats = self.module.Stats(0.01, read)
+        stats.start(ctx)
+        self.assertTrue(started.wait(2))
+        threading.Timer(0.1, release.set).start()
+        stats.stop()
+        self.assertFalse(stats.thread.is_alive())
+
+    def test_stop_before_start_and_twice_is_harmless(self):
+        stats = self.module.Stats(0.01)
+        stats.stop()
+        stats.stop()
+        stats.start(SimpleNamespace(git=lambda: None, cwd="/x", invalidate=lambda: None))
+        self.assertIsNone(stats.thread)
 
     def test_clean_repository_is_not_asked_for_stats_and_dispose_stops_the_thread(self):
         calls = fake_extension(self.module)

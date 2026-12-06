@@ -31,12 +31,22 @@ class AstGrepTest(ItemTest):
         self.assertEqual((rewrite.read_only({"apply": False}, ctx), rewrite.confirm({"apply": False}, ctx)), (True, False))
         self.assertEqual((rewrite.read_only({"apply": True}, ctx), rewrite.confirm({"apply": True}, ctx)), (False, True))
         self.assertIn("Prefer it over grep", search.description)
+        self.assertEqual(rewrite.subject_key, "pattern")
 
     def test_search_lists_matches_with_one_based_positions(self):
         stream = "\n".join([match("a.py", 0, 4, "print(1)\nmore"), match("b/c.py", 9, 0, "print(2)")])
         out = self.tool("ast_grep_search", {"run": stream}, {"pattern": "print($A)", "lang": "python", "paths": ["a.py", "b"]})
         self.assertEqual(out, "a.py:1:5  print(1)\nb/c.py:10:1  print(2)")
         self.assertEqual(self.cli.calls(), [["run", "--pattern=print($A)", "--lang=python", "--json=stream", "--", "a.py", "b"]])
+
+    def test_unparsable_output_lines_are_reported_not_skipped(self):
+        stream = "\n".join([match("a.py", 0, 0, "x"), "warning: not json", match("b.py", 1, 0, "y")])
+        out = self.tool("ast_grep_search", {"run": stream}, {"pattern": "x"})
+        self.assertEqual(
+            out, "a.py:1:1  x\nb.py:2:1  y\n[1 unparsable line(s) of ast-grep output left out; first: 'warning: not json']"
+        )
+        out = self.tool("ast_grep_search", {"run": "garbage\nmore garbage"}, {"pattern": "x"})
+        self.assertEqual(out, "(no matches)\n[2 unparsable line(s) of ast-grep output left out; first: 'garbage']")
 
     def test_a_pattern_that_looks_like_an_option_stays_attached(self):
         self.tool("ast_grep_search", {"run": ""}, {"pattern": "--help"})

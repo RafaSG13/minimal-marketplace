@@ -22,7 +22,7 @@ import os
 import re
 from pathlib import Path
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["context", "workflow"]
 
@@ -112,7 +112,7 @@ def register(minimal):
     def folders(ctx):
         """The skill folders in force, global first; the project's only while the project is trusted."""
         out = [Path(os.path.expanduser(settings["global_dir"]))]
-        if getattr(ctx, "project_trusted", False):
+        if ctx.project_trusted:
             out.append(Path(ctx.cwd, settings["project_dir"]))
         return out
 

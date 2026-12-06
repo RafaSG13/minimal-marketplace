@@ -3,8 +3,7 @@
 Adds the provider `claude`. Sign in once with `minimal --login claude` (or `/login claude` inside minimal), then
 pick it with `--provider claude`, `/provider claude` or in setup. The login (OAuth with PKCE against claude.ai)
 is stored, with its refresh token, in this extension's global data folder
-(`~/.minimal/data/global/claude_subscription/claude-auth.json`, mode 0600); a login stored by minimal 0.5 or
-earlier in `~/.minimal/claude-auth.json` is moved there the first time it is needed.
+(`~/.minimal/data/global/claude_subscription/claude-auth.json`, mode 0600).
 
 It signs in with the client id of Claude Code and presents itself as Claude Code to the API, which the
 subscription tokens require; whether that fits Anthropic's terms for your plan is yours to check.
@@ -16,7 +15,7 @@ window fill); `/ext settings claude_subscription` sets the default model and the
 Install it with `/ext`, or `minimal ext install claude_subscription` before the first start.
 """
 
-__version__ = "1.3"
+__version__ = "1.4"
 __api__ = "2.3"
 __tags__ = ["provider"]
 
@@ -27,7 +26,6 @@ import http.server
 import json
 import os
 import secrets
-import shutil
 import tempfile
 import threading
 import time
@@ -57,8 +55,6 @@ LOGIN_TIMEOUT = 300
 EXPIRY_SKEW = 300
 """Refresh this many seconds before the real expiry."""
 OAUTH_BETA = "oauth-2025-04-20"
-LEGACY_AUTH_FILE = Path.home() / ".minimal" / "claude-auth.json"
-"""Where minimal 0.5 and earlier kept the login."""
 NOT_LOGGED_IN = "Not logged in to Claude: run `minimal --login claude` (or /login claude in the terminal UI)."
 
 _data_dir: Callable[[str], Path] | None = None
@@ -80,15 +76,9 @@ class Credentials:
 
 
 def auth_file() -> Path:
-    """Where the login is stored; a login kept by an older minimal is moved here first."""
+    """Where the login is stored."""
     assert _data_dir is not None, "register() has not run"
-    path = _data_dir("global") / "claude-auth.json"
-    if not path.exists() and LEGACY_AUTH_FILE.is_file():
-        try:
-            shutil.move(str(LEGACY_AUTH_FILE), str(path))
-        except OSError:  # keep using it where it is
-            return LEGACY_AUTH_FILE
-    return path
+    return _data_dir("global") / "claude-auth.json"
 
 
 def load() -> Credentials | None:

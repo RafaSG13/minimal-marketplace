@@ -35,6 +35,7 @@ class DockerTest(ItemTest):
         for name in ("docker_exec", "docker_container"):
             self.assertTrue(registry.tools[name].confirm is True and not registry.tools[name].read_only, name)
         self.assertEqual(registry.tools["docker_exec"].subject_key, "container")
+        self.assertEqual(registry.tools["docker_container"].subject_key, "container")
         self.assertEqual(sorted(registry.tools).count("docker_compose"), 1)
 
     def test_compose_is_read_only_exactly_for_ps_config_logs(self):
@@ -105,6 +106,14 @@ class DockerTest(ItemTest):
             with self.assertRaisesRegex(ValueError, "^action must be start, stop or restart"):
                 self.registry.tools["docker_container"].run({"action": action, "containers": ["web"]}, self.ctx())
 
+    def test_container_takes_one_name_the_field_permission_rules_match_or_a_list(self):
+        self.assertEqual(self.tool("docker_container", {"restart": "web\n"}, {"action": "restart", "container": "web"}), "restart: web")
+        self.assertEqual(self.cli.calls(), [["restart", "web"]])
+        self.assertEqual(self.tool("docker_container", {"start": ""}, {"action": "start", "container": "web", "containers": ["db"]}), "start: web, db")
+        for input in ({"action": "stop"}, {"action": "stop", "containers": []}):
+            with self.assertRaisesRegex(ValueError, "^containers must be a non-empty list of names"):
+                self.registry.tools["docker_container"].run(input, self.ctx())
+
     def test_names_that_could_be_options_are_rejected_before_docker_runs(self):
         self.tool("docker_images", {"images": ""})
         for tool, input in (
@@ -112,6 +121,7 @@ class DockerTest(ItemTest):
             ("docker_inspect", {"target": "-f"}),
             ("docker_exec", {"container": "a b", "command": ["ls"]}),
             ("docker_container", {"action": "stop", "containers": ["ok", "$(x)"]}),
+            ("docker_container", {"action": "stop", "container": "-f"}),
             ("docker_compose", {"action": "ps", "service": "-x"}),
         ):
             with self.assertRaisesRegex(ValueError, "is not a valid name"):

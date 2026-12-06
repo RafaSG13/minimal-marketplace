@@ -121,7 +121,7 @@ class ReviewTest(ItemTest):
         self.assertEqual(errors, [])
         tool = registry.tools["review_changes"]
         self.assertFalse(tool.read_only)
-        self.assertFalse(tool.confirm)
+        self.assertIs(tool.confirm, True)  # it spends tokens, writes a report and can post to GitHub
         self.assertIn("SPENDS MODEL TOKENS", tool.description)
         self.assertIn("review", registry.commands)
 

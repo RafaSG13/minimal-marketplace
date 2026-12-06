@@ -28,6 +28,8 @@ def fake_termaid(calls):
         calls.append((src, options))
         if src.startswith("bad"):
             raise ValueError("no such diagram")
+        if src.startswith("long"):
+            raise ValueError("a" * 186 + " " + "b" * 50)
         if src.startswith("blank"):
             return "  "
         return "\n".join(f"[{line}]" for line in src.splitlines())
@@ -148,6 +150,11 @@ class MermaidTest(ItemTest):
         render(None, self.block("bad one"))
         render(None, self.block("bad one"))
         self.assertEqual(len([c for c in self.calls[before:] if c[0] != "fit"]), 1)
+
+    def test_a_long_failure_message_is_cut_to_200_characters_without_a_space_before_the_ellipsis(self):
+        message = self.renderer()(None, self.block("long\nx"))[-1][0][0].split(" mermaid: ", 1)[1]
+        self.assertTrue(message.endswith("a…"))
+        self.assertLessEqual(len(message), 200)
 
     def test_a_drawing_with_nothing_in_it_is_reported(self):
         rows = self.renderer()(None, self.block("blank"))

@@ -18,7 +18,7 @@ try:
 except ImportError:
     render = None
 
-__version__ = "1.9"
+__version__ = "1.10"
 __api__ = "2.3"
 __tags__ = ["ui"]
 __dependencies__ = ["termaid>=0.12,<1"]
@@ -68,10 +68,12 @@ def check_options(options: dict) -> dict:
     return options
 
 
-def clean(text: object, limit: int = 200) -> str:
-    """``text`` as one printable line of at most ``limit`` characters."""
-    line = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
-    return line if len(line) <= limit else line[: limit - 1] + "…"
+# --- vendored clean ---
+def clean(text, width=None):
+    """``text`` as one printable line (control characters become spaces), cut with ``…`` beyond ``width``."""
+    out = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
+    return out if width is None or len(out) <= width else out[: max(width - 1, 0)].rstrip() + "…"
+# --- end vendored clean ---
 
 
 class Drawer:
@@ -120,7 +122,7 @@ def make_renderer(drawer: Drawer):
             # While streaming, keep drawing the source until the block closes.
             if not closed:
                 return None
-            return [*lines, "", [(f"{theme.WARNING} mermaid: {clean(message)}", "warning")]]
+            return [*lines, "", [(f"{theme.WARNING} mermaid: {clean(message, 200)}", "warning")]]
 
         if len(src) > settings["max_source_chars"]:
             return [

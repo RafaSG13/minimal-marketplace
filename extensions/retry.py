@@ -1,5 +1,8 @@
 """Retries model requests that fail with rate limits, overloads or network errors, with backoff and an optional fallback provider.
 
+minimal itself retries transient errors by default since 0.11; this item adds what that lacks: a
+fallback provider, extra statuses and match texts, and the live countdown.
+
 A request that fails with a retryable error (HTTP 408, 409, 425, 429, 5xx overloads, a dropped
 connection or a timeout) is sent again after an exponential backoff, or after the
 ``Retry-After`` the provider asked for, capped at ``max_delay``. After ``max_attempts`` retries it
@@ -17,7 +20,7 @@ Install it with ``/ext``.
 
 import time
 
-__version__ = "1.5"
+__version__ = "1.6"
 __api__ = "2.4"
 __tags__ = ["provider"]
 
@@ -120,11 +123,6 @@ def check_settings(settings):
     return fixed, problems
 
 
-def _get(settings, key):
-    """``settings[key]``, or its default for a ``settings`` without it (a caller that predates the setting)."""
-    return settings[key] if key in settings else DEFAULTS[key]
-
-
 def _status(error):
     """The HTTP status the SDK attached to ``error``, or ``None``."""
     for value in (getattr(error, "status_code", None), getattr(error, "code", None)):
@@ -137,10 +135,10 @@ def retryable(error, settings=DEFAULTS) -> bool:
     """Whether ``error`` is a rate limit, an overload or a network failure that may pass if retried."""
     text = str(error).lower()
     return (
-        _status(error) in _get(settings, "statuses")
+        _status(error) in settings["statuses"]
         or isinstance(error, (ConnectionError, TimeoutError))
-        or type(error).__name__ in _get(settings, "network_errors")
-        or any(word.lower() in text for word in _get(settings, "match") if word)
+        or type(error).__name__ in settings["network_errors"]
+        or any(word.lower() in text for word in settings["match"] if word)
     )
 
 
@@ -166,13 +164,13 @@ def verdict(error, attempt, provider, settings) -> dict | None:
     """
     if not retryable(error, settings):
         return None
-    if attempt <= _get(settings, "max_attempts"):
-        after = _retry_after(error) if _get(settings, "respect_retry_after") else None
+    if attempt <= settings["max_attempts"]:
+        after = _retry_after(error) if settings["respect_retry_after"] else None
         if after is None:
-            after = _get(settings, "base_delay") * _get(settings, "factor") ** (attempt - 1)
-        return {"retry_after": min(_get(settings, "max_delay"), after)}
-    if _get(settings, "fallback"):
-        name, _, model = _get(settings, "fallback").partition("/")
+            after = settings["base_delay"] * settings["factor"] ** (attempt - 1)
+        return {"retry_after": min(settings["max_delay"], after)}
+    if settings["fallback"]:
+        name, _, model = settings["fallback"].partition("/")
         if name != provider:
             return {"provider": name, **({"model": model} if model else {})}
     return None

@@ -71,9 +71,6 @@ ROW = re.compile(r"^\|\s*`[^`|]+`\s*\|\s*`((?:extensions|themes|tools|widgets)/[
 """A README catalogue row; group 1 is its path."""
 VENDORED = re.compile(r"^# --- vendored (\w+) ---\n(.*?)^# --- end vendored \1 ---$", re.M | re.S)
 """A vendored block: group 1 its name, group 2 the text between the marker lines."""
-PENDING_RETIREMENT = frozenset({"widgets/files_touched", "widgets/live_activity", "widgets/tool_timeline"})
-"""Items milestone M1 (mkt#50) retires without a successor of the same name; they get no tests and are exempt from the
-test rule until they become tombstones. Delete this set (and its use in :func:`needs_tests`) when M1 lands."""
 
 
 def items() -> list[Path]:
@@ -209,10 +206,21 @@ def check_tombstones(found: list[Path]) -> list[str]:
     return problems
 
 
+def check_vendored_tags() -> list[str]:
+    """``scripts/vendored/tags.py`` (the ``tags`` block creator copies) defines exactly :data:`TAGS`."""
+    shared = ROOT / "scripts" / "vendored" / "tags.py"
+    if not shared.is_file():
+        return []
+    node = module_constants(shared.read_text(encoding="utf-8"), ("TAGS",)).get("TAGS")
+    if node is None or tuple(literal(node) or ()) != TAGS:
+        return ["scripts/vendored/tags.py: TAGS must equal TAGS in scripts/check_items.py (same names, same order)"]
+    return []
+
+
 def check_vendored(found: list[Path]) -> list[str]:
     """Every vendored block (``# --- vendored <name> ---`` ... ``# --- end vendored <name> ---``) in an item equals
     ``scripts/vendored/<name>.py`` byte for byte."""
-    problems = []
+    problems = check_vendored_tags()
     for item in found:
         files = sorted((ROOT / item).rglob("*.py")) if (ROOT / item).is_dir() else [ROOT / item]
         for path in files:
@@ -382,7 +390,7 @@ def check_themes(found: list[Path]) -> list[str]:
     are derived as minimal does."""
     problems = []
     for item in found:
-        if item.parts[0] != "themes":
+        if item.parts[0] != "themes" or is_tombstone(item):
             continue
         palettes = theme_palettes((ROOT / entry(item)).read_text(encoding="utf-8"))
         if not palettes:
@@ -395,9 +403,7 @@ def check_themes(found: list[Path]) -> list[str]:
 def needs_tests(item: Path) -> bool:
     """Whether ``item`` must have ``tests/test_<name>.py``: every non-tombstone item of ``extensions/``, ``tools/``
     and ``widgets/``."""
-    if item.parts[0] not in ("extensions", "tools", "widgets") or is_tombstone(item):
-        return False
-    return item.with_suffix("").as_posix() not in PENDING_RETIREMENT
+    return item.parts[0] in ("extensions", "tools", "widgets") and not is_tombstone(item)
 
 
 def has_test(path: Path) -> bool:

@@ -69,7 +69,7 @@ class ErrorsPanelTest(ItemTest):
     def test_events_and_clear_command(self):
         registry, errors = self.load(ITEM)
         self.assertEqual(errors, [])
-        ctx = SimpleNamespace()
+        ctx = self.ctx()
         for handler in registry._handlers["tool_result"]:
             handler({"name": "bash", "input": {}, "output": "bad", "is_error": True, "ctx": ctx})
             handler({"name": "read", "input": {}, "output": "fine", "is_error": False, "ctx": ctx})
@@ -83,6 +83,31 @@ class ErrorsPanelTest(ItemTest):
         with contextlib.redirect_stdout(io.StringIO()):
             registry.commands["errors"].run("clear", ctx)
         self.assertIsNone(panel.render(ctx))
+
+    def test_the_panel_is_named_after_the_item(self):
+        registry, errors = self.load(ITEM)
+        self.assertEqual((errors, list(registry.panels)), ([], ["errors_panel"]))
+
+    def test_errors_and_clear_ask_for_a_redraw(self):
+        registry, _ = self.load(ITEM)
+        redraws = []
+        ctx = SimpleNamespace(invalidate=lambda: redraws.append(1))
+        tool_error = {"name": "bash", "input": {}, "output": "bad", "is_error": True, "ctx": ctx}
+        provider_error = {
+            "ctx": ctx, "error": RuntimeError("429"), "attempt": 1, "provider": "p", "model": "m", "nested": False,
+        }
+        for handler in registry._handlers["tool_result"]:
+            handler({**tool_error, "is_error": False})
+            self.assertEqual(redraws, [])
+            handler(tool_error)
+        for handler in registry._handlers["provider_error"]:
+            handler(provider_error)
+        self.assertEqual(len(redraws), 2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            registry.commands["errors"].run("clear", ctx)
+            self.assertEqual(len(redraws), 3)
+            registry.commands["errors"].run("", ctx)  # only reports: nothing changed
+        self.assertEqual(len(redraws), 3)
 
     def test_defaults_register_a_titled_collapsible_sidebar_panel(self):
         registry, errors = self.load(ITEM)
@@ -108,7 +133,7 @@ class ErrorsPanelTest(ItemTest):
         self.assertIn("widgets/errors_panel", errors[0])
 
     def test_errors_panel_settings(self):
-        ctx = SimpleNamespace()
+        ctx = self.ctx()
         registry, errors = self.load(ITEM, ignore=["denied"], include_provider=False, newest_first=False)
         self.assertEqual(errors, [])
         for handler in registry._handlers["tool_result"]:

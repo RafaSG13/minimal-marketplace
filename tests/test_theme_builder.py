@@ -231,6 +231,12 @@ class ThemeBuilderTest(ItemTest):
                 self.run_command("ocean #4fc3f7 dark")
         self.assertEqual(self.reloads, 0)
 
+    def test_a_data_folder_that_cannot_be_made_does_not_stop_loading(self):
+        with mock.patch.object(config, "private_dir", side_effect=OSError("read-only file system")):
+            registry, errors = self.load(ITEM)
+        self.assertEqual(errors, [])
+        self.assertIn("theme_builder", registry.commands)
+
     # --- the palette builder and its helpers, beyond the command ---------------------------------------------------
 
     def test_every_theme_has_the_registry_keys_and_readable_text_for_any_accent(self):

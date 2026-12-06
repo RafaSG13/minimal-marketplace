@@ -5,13 +5,14 @@ returns to the model as the tool result. If you cancel, reply with nothing, or t
 model gets an error telling it to continue with an explicit assumption.
 
 Settings (``/ext settings ask_user``): ``max_options`` (most options offered), ``no_answer`` (what the model is told
-when you give no answer) and ``progress`` (show the question next to the working indicator while it waits).
+when you give no answer) and ``timeout`` (seconds to wait for an answer, 0 to wait for ever; a timeout counts as no
+answer).
 
 Install it with ``/ext``.
 """
 
-__version__ = "1.3"
-__api__ = "2.3"
+__version__ = "1.4"
+__api__ = "2.4"
 __tags__ = ["workflow"]
 
 MAX_OPTIONS = 9
@@ -21,11 +22,12 @@ NO_ANSWER = (
     "Continue with your best assumption and say which one, or finish and explain what you need."
 )
 
-DEFAULTS = {"max_options": MAX_OPTIONS, "no_answer": NO_ANSWER}
+DEFAULTS = {"max_options": MAX_OPTIONS, "no_answer": NO_ANSWER, "timeout": 0}
 
 SCHEMA = {
     "max_options": {"description": "Most options offered in a menu; the rest are dropped.", "min": 1, "max": 50},
     "no_answer": {"description": "Error text the model gets when you cancel, reply with nothing or there is no terminal."},
+    "timeout": {"description": "Seconds to wait for an answer before it counts as none (0: wait for ever).", "min": 0, "max": 86400},
 }
 
 
@@ -46,10 +48,11 @@ def ask_user(input, ctx, settings=DEFAULTS):
     if input.get("options") is not None and not isinstance(input["options"], list):
         raise ValueError('ask_user: options must be an array of strings such as ["yes", "no"]; omit it for an open question')
     options = _clean_options(input.get("options"), settings["max_options"])
+    timeout = settings["timeout"] or None
     if options:
-        answer = ctx.ui.choose(question, [(option, option) for option in options])
+        answer = ctx.ui.choose(question, [(option, option) for option in options], timeout=timeout)
     else:
-        answer = ctx.ui.ask_text(question)
+        answer = ctx.ui.ask_text(question, timeout=timeout)
     if answer is None:
         raise ValueError(settings["no_answer"] or NO_ANSWER)
     return answer

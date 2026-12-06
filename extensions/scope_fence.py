@@ -9,7 +9,7 @@ The guard fails closed: if its saved fence cannot be read, or a diff budget cann
 commit), write and edit are blocked with what to do instead of being allowed.
 """
 
-__version__ = "1.9"
+__version__ = "1.11"
 __api__ = "2.4"
 __tags__ = ["safety"]
 
@@ -22,9 +22,14 @@ from pathlib import Path, PurePosixPath
 from minimal.api import WIDGET_AREAS, STATUS_SIDES, glob_regex
 
 GIT_SCOPE = ("--", ".", ":(exclude).minimal")
-SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
-"""Variables the git children do not get."""
-STATE_FILE = None
+_data_dir = None
+"""This extension's ``minimal.data_dir``, set by :func:`register`; the folder is created on first use, not at load."""
+
+
+def _state_file():
+    return _data_dir() / "state.json"
+
+
 USAGE = "usage: /fence <path-or-glob>... [--lines N] | /fence off"
 OUTSIDE_MESSAGE = (
     "{path} is outside the fence ({globs}). Do not work around it: "
@@ -124,25 +129,36 @@ def check_settings(settings):
     return fixed, problems
 
 
-def _git(cwd, *args):
-    """``git`` output, or ``None`` if it failed. ``core.fsmonitor`` is off: a repository's own config must not run a
-    program because we looked at its status."""
+# --- vendored git ---
+SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
+"""Variables a child process never inherits."""
+
+
+def _git(cwd, *args, timeout=10, optional_locks=True):
+    """``git`` output, or ``None`` if it failed, timed out or git is missing.
+
+    ``core.fsmonitor`` is off: a repository's own config must not run a program because we looked at its status. The
+    child gets no secret keys, prompts, pager or colour; ``optional_locks=False`` adds ``--no-optional-locks`` for
+    callers that poll, so looking never rewrites the index.
+    """
     env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
     env.update(GIT_TERMINAL_PROMPT="0", PAGER="cat", GIT_PAGER="cat", NO_COLOR="1")
+    argv = ["git", "-c", "core.fsmonitor=false", *([] if optional_locks else ["--no-optional-locks"]), *args]
     try:
-        r = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", *args],
+        result = subprocess.run(
+            argv,
             cwd=cwd,
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=10,
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
             env=env,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.SubprocessError):
         return None
-    return r.stdout if r.returncode == 0 else None
+    return result.stdout if result.returncode == 0 else None
+# --- end vendored git ---
 
 
 def _fence(path):
@@ -174,7 +190,9 @@ def _fence(path):
 def _save(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _budget(fence, settings):
@@ -237,14 +255,18 @@ def _rel(root, raw):
 
 
 class FenceWidget:
-    """Panel showing the active fence, budget use and blocked paths."""
+    """Panel showing the active fence, budget use and blocked paths.
 
-    def __init__(self, settings):
+    ``used`` returns the last measured diff size (``None``: not measured or not measurable): a redraw never runs git.
+    """
+
+    def __init__(self, settings, used):
         self.settings = settings
+        self.used = used
 
     def render(self, ctx):
         try:
-            fence = _fence(STATE_FILE)
+            fence = _fence(_state_file())
         except ValueError:
             return UNREADABLE_PANEL
         if not fence:
@@ -252,7 +274,7 @@ class FenceWidget:
         lines = list(fence["globs"] or ["(any path)"])
         budget = _budget(fence, self.settings)
         if budget:
-            used = _used(Path(ctx.cwd))
+            used = self.used()
             lines.append(f"budget {'?' if used is None else used}/{budget} lines")
         blocked = fence.get("blocked", [])
         shown = self.settings["blocked_shown"]
@@ -262,7 +284,7 @@ class FenceWidget:
 
 
 def register(minimal):
-    global STATE_FILE
+    global _data_dir
     settings = minimal.declare_settings(DEFAULTS, SCHEMA)
     if not settings["enabled"]:
         return
@@ -271,11 +293,27 @@ def register(minimal):
         minimal.report_problem(problem)
     guarded = tuple(settings["tools"])
     exempt = tuple(settings["exempt"])
-    STATE_FILE = minimal.data_dir() / "state.json"
-    mem = {"before": None}
+    _data_dir = minimal.data_dir
+    mem = {"before": None, "used": None}
+
+    def measure(root):
+        """Measure the diff against HEAD (one git run) and keep it for the panel and the status segment."""
+        mem["used"] = _used(Path(root))
+        return mem["used"]
+
+    def can_change_files(event):
+        """Whether the call just finished may have changed files: false for a tool that is ``read_only`` (for this input)."""
+        ctx = event["ctx"]
+        check = getattr(ctx.tools.get(event["name"]), "read_only", False)
+        if callable(check):
+            try:
+                return not check(event["input"], ctx)
+            except Exception:
+                return True
+        return not check
 
     def fence_command(args, ctx):
-        path = STATE_FILE
+        path = _state_file()
         tokens = shlex.split(args)
         if not tokens:
             fence = _fence(path)
@@ -283,6 +321,7 @@ def register(minimal):
             return
         if tokens == ["off"]:
             path.unlink(missing_ok=True)
+            mem["used"] = None
             print("Fence removed.")
             return
         globs, lines, i = [], None, 0
@@ -301,6 +340,8 @@ def register(minimal):
             i += 1
         fence = {"globs": globs, "lines": lines, "blocked": []}
         _save(path, fence)
+        if _budget(fence, settings):
+            measure(ctx.cwd)
         print(_summary(fence, settings))
 
     minimal.register_command(
@@ -311,7 +352,7 @@ def register(minimal):
 
     def guard(event):
         root = Path(event["ctx"].cwd).resolve()
-        path = STATE_FILE
+        path = _state_file()
         name = event["name"]
         is_bash = name == "bash"
         raw = event["input"].get("path") if isinstance(event["input"], dict) else None
@@ -336,22 +377,23 @@ def register(minimal):
             return {"block": True, "reason": settings["outside_message"].format(path=rel, globs=", ".join(globs))}
         lines = _budget(fence, settings)
         if lines and not rel.startswith(exempt):
-            used = _used(root)
+            used = measure(root)
             if used is None:
                 return {"block": True, "reason": UNMEASURABLE_MESSAGE.format(lines=lines, cwd=root)}
             if used >= lines:
                 return {"block": True, "reason": settings["budget_message"].format(used=used, lines=lines)}
         return None
 
-    def after_bash(event):
-        if event["name"] != "bash":
-            return None
+    def after_call(event):
         root = Path(event["ctx"].cwd).resolve()
-        path = STATE_FILE
         try:
-            fence = _fence(path)
+            fence = _fence(_state_file())
         except ValueError:
             fence = None
+        if fence and _budget(fence, settings) and can_change_files(event):
+            measure(root)  # what the panel and the status segment show until the next call that may change files
+        if event["name"] != "bash":
+            return None
         before, mem["before"] = mem["before"], None
         if not fence or before is None:
             return None
@@ -364,13 +406,23 @@ def register(minimal):
         for p in outside:
             if p not in fence["blocked"]:
                 fence["blocked"].append(p)
-        _save(path, fence)
+        _save(_state_file(), fence)
         event["output"] += "\n" + settings["bash_message"].format(paths=", ".join(outside))
         return {"output": event["output"]}
 
     minimal.on("tool_call", guard)
-    minimal.on("tool_result", after_bash)
-    panel = FenceWidget(settings)
+    minimal.on("tool_result", after_call)
+
+    @minimal.on("session_start")
+    def first_measure(event):
+        try:
+            fence = _fence(_state_file())
+        except ValueError:
+            return
+        if fence and _budget(fence, settings):
+            measure(event["ctx"].cwd)
+
+    panel = FenceWidget(settings, lambda: mem["used"])
     minimal.register_panel(
         "fence",
         panel.render,
@@ -382,7 +434,7 @@ def register(minimal):
 
     def segment(ctx):
         try:
-            fence = _fence(STATE_FILE)
+            fence = _fence(_state_file())
         except ValueError:
             return "fence unreadable"
         if not fence:
@@ -390,7 +442,7 @@ def register(minimal):
         budget = _budget(fence, settings)
         text = f"fence {', '.join(fence['globs']) or '(any path)'}"
         if budget:
-            used = _used(Path(ctx.cwd))
+            used = mem["used"]
             text += f" {'?' if used is None else used}/{budget}"
         return text
 
@@ -402,7 +454,7 @@ def register(minimal):
         def show_fence(ctx):
             """Show the active fence."""
             try:
-                fence = _fence(STATE_FILE)
+                fence = _fence(_state_file())
             except ValueError as exc:
                 ctx.notify(str(exc), "warning")
                 return

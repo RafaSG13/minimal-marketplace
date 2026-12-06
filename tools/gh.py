@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["github"]
 
@@ -32,6 +32,7 @@ REPO = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+")
 FAIL = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR")
 PASS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 
+# --- vendored runner ---
 SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
 """Variables a child process never inherits."""
 CAPTURE = 1_000_000
@@ -110,6 +111,7 @@ def _run(argv, cwd, timeout, ctx, env=None, stdin=None):
 
 def _decode(chunks):
     return b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
+# --- end vendored runner ---
 
 
 def _clip(text, limit, how):
@@ -317,7 +319,8 @@ def register(minimal):
     def run_view(input, ctx):
         run_id = input.get("run_id")
         if run_id is None:
-            branch_out, _ = _git_branch(ctx)
+            info = ctx.git()
+            branch_out = info.branch if info and info.branch else ""
             args = ["run", "list", "--limit", "1", "--json", "databaseId,status,conclusion,name"]
             if branch_out:
                 args += ["--branch", branch_out]
@@ -337,14 +340,6 @@ def register(minimal):
         if len(out) <= limit:
             return out
         return f"{out[-limit:]}\n[clipped {len(out) - limit} chars; the start of the log was cut (failures are at the end); pass failed_only=true]"
-
-    def _git_branch(ctx):
-        git = shutil.which("git")
-        if git is None:
-            return "", ""
-        code, out, err = _run([git, "rev-parse", "--abbrev-ref", "HEAD"], ctx.cwd, 10, ctx)
-        name = out.strip()
-        return ("" if code != 0 or name == "HEAD" else name), err
 
     def pr_comment(input, ctx):
         out, _ = gh(["pr", "comment", *target(input), "-F", "-"], input, ctx, stdin=_body(input))
@@ -390,13 +385,14 @@ def register(minimal):
             read_only=True,
         )
 
-    def write_tool(name, run, description, properties, required=()):
+    def write_tool(name, run, description, properties, required=(), subject_key="repo"):
         minimal.register_tool(
             name,
             run,
             description,
             {"type": "object", "properties": {**properties, "repo": REPO_PROP}, "required": list(required)},
             confirm=True,
+            subject_key=subject_key,
         )
 
     read_tool("gh_pr_view", pr_view, "A pull request: title, state, review decision, check counts, changed files and description.", {"number": N})
@@ -440,6 +436,7 @@ def register(minimal):
         "Review a pull request: approve, request_changes or comment, with a body.",
         {"number": N, "action": {**S, "enum": ["approve", "request_changes", "comment"]}, "body": S},
         ["action", "body"],
+        subject_key="action",
     )
     write_tool(
         "gh_pr_create",

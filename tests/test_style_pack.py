@@ -45,7 +45,6 @@ class StylePackTest(ItemTest, unittest.IsolatedAsyncioTestCase):
                 "gutter_style": "tall",
                 "composer_border": "heavy",
                 "assistant_indent": 4,
-                "density": "compact",
                 "colors": {"user": "secondary", "composer_focus": "$accent", "pending": "git_dirty"},
             }
         )
@@ -54,7 +53,6 @@ class StylePackTest(ItemTest, unittest.IsolatedAsyncioTestCase):
         self.assertIn("Markdown.assistant { padding: 0 1 0 4; }", css)
         self.assertIn("#composer { border: heavy $border-muted; }", css)
         self.assertIn("#composer:focus-within { border: heavy $accent; }", css)
-        self.assertIn(".user, .tool, Markdown.assistant, .output, .error { margin-top: 0; }", css)
 
     def test_gutters_off_and_composer_untouched_or_borderless(self):
         css = self.css({"gutters": False, "composer_border": "default"})
@@ -62,12 +60,16 @@ class StylePackTest(ItemTest, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("#composer", css)
         self.assertIn("#composer { border: none; }", self.css({"composer_border": "none"}))
 
+    def test_density_is_no_longer_a_setting(self):
+        _, errors = self.load(ITEM, density="compact")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("unknown setting 'density'", errors[0])
+
     def test_disabled_registers_nothing(self):
         self.assertEqual(self.make_app(ITEM, [], settings={"enabled": False}).registry.css, {})
 
     def test_bad_values_are_load_errors_naming_the_key(self):
         for settings, needle in (
-            ({"density": "airy"}, "density"),
             ({"gutter_style": "wavy"}, "gutter_style"),
             ({"composer_border": "dotted"}, "composer_border"),
             ({"assistant_indent": 40}, "assistant_indent"),

@@ -4,7 +4,7 @@ A sidebar panel shows the heaviest tool results in the context; /prune drops
 chosen ones and continues in a new session (the old one stays on disk).
 """
 
-__version__ = "1.7"
+__version__ = "1.8"
 __api__ = "2.4"
 __tags__ = ["context", "ui"]
 
@@ -45,10 +45,12 @@ SCHEMA = {
 }
 
 
+# --- vendored clean ---
 def clean(text, width=None):
     """``text`` as one printable line (control characters become spaces), cut with ``…`` beyond ``width``."""
     out = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
     return out if width is None or len(out) <= width else out[: max(width - 1, 0)].rstrip() + "…"
+# --- end vendored clean ---
 
 
 def _resolve(cwd, path):

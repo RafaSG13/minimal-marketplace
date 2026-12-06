@@ -6,7 +6,7 @@ x chunk to its own agent that may only use read-only tools. Findings are parsed 
 hunks (a finding on a line the diff does not show goes under *Unanchored*), de-duplicated and sorted by severity. The
 report is saved under the project's data folder (``reviews/``) and shown. For a pull request it offers to post the
 anchored findings as a review (``post``: ``ask`` or ``never``). It spends model tokens: one request loop per lens and
-chunk. Settings (``/ext settings pr_review``): ``lenses``, ``max_parallel``, ``chunk_chars``, ``max_turns``, ``post``,
+chunk, so the tool asks before it runs. Settings (``/ext settings pr_review``): ``lenses``, ``max_parallel``, ``chunk_chars``, ``max_turns``, ``post``,
 ``model`` and ``reasoning_effort`` (empty: the current ones).
 
 Install it with ``/ext``. Needs ``git``; pull requests need ``gh``.
@@ -23,7 +23,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["agents", "github", "git"]
 
@@ -57,6 +57,7 @@ Your final message must contain exactly one fenced ```json code block holding an
 "file", "line", "severity", "title", "detail", "suggestion", and nothing else of substance. When you find nothing, the block is [].
 """
 
+# --- vendored runner ---
 SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
 """Variables a child process never inherits."""
 CAPTURE = 1_000_000
@@ -135,6 +136,7 @@ def _run(argv, cwd, timeout, ctx, env=None, stdin=None):
 
 def _decode(chunks):
     return b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
+# --- end vendored runner ---
 
 
 def _clip(text, limit, how):
@@ -412,6 +414,6 @@ def register(minimal):
                 "lenses": {"type": "array", "items": {"type": "string"}, "description": "Override the configured lenses"},
             },
         },
-        confirm=False,
+        confirm=True,
         read_only=False,
     )

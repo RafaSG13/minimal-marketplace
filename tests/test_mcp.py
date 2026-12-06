@@ -230,11 +230,18 @@ class McpTest(ItemTest):
         ctx = self.ctx()
         listing = registry.commands["mcp"].run("", ctx)
         self.assertRegex(listing, r"^fake +cached +6 tools +")
+        self.assertTrue(listing.endswith("A server's tools appear after its first discovery and a /reload."))
         self.call(registry, "echo", text="x")
         self.assertRegex(registry.commands["mcp"].run("", ctx), r"^fake +running +6 tools")
         self.assertEqual(registry.commands["mcp"].run("refresh nope", ctx), "unknown server 'nope'; configured: fake")
         out = registry.commands["mcp"].run("refresh fake", ctx)
         self.assertEqual(out, "fake: 6 tools found\nRun /reload to use the new tool lists.")
+
+    def test_loading_with_no_server_does_not_create_the_data_folder(self):
+        registry, errors = self.load(ITEM)
+        self.assertEqual(errors, [])
+        self.addCleanup(registry.dispose)
+        self.assertFalse((self.tmp / "home" / "data").exists())
 
     def test_bad_server_entries_are_reported_and_skipped(self):
         servers = {

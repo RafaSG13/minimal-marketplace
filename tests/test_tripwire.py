@@ -59,6 +59,7 @@ class TripwireTest(ItemTest):
         self.assertFalse(log.exists(), "register must not run git")
         self.assertFalse(marker.exists())
         self.assertFalse(self.state_file().exists())
+        self.assertFalse(self.state_file().parent.exists(), "register must not create the data folder")
         # the panel still shows the configured invariant, without writing it
         self.assertIn("0/1 wires", registry.panels["tripwire"].render(self.ctx(cwd=self.repo)))
         self.assertFalse(self.state_file().exists())
@@ -80,6 +81,31 @@ class TripwireTest(ItemTest):
         self.edit_turn(app, "changed\n")
         self.assertTrue(marker.exists())
         self.assertTrue(self.state_file().is_file())
+
+    def test_the_state_is_replaced_atomically(self):
+        app = self.app()
+        self.command(app, "/tripwire add true")
+        with mock.patch("os.replace", wraps=os.replace) as replace:
+            self.command(app, "/tripwire add false")
+        self.assertEqual(replace.call_count, 1)
+        self.assertEqual(replace.call_args.args[1], self.state_file())
+        self.assertEqual(sorted(p.name for p in self.state_file().parent.iterdir()), ["state.json"])
+        self.assertEqual(oct(self.state_file().stat().st_mode & 0o777), "0o600")
+
+    def test_git_is_measured_after_calls_that_may_change_files_and_not_after_read_only_ones(self):
+        app = self.app()
+        self.command(app, "/tripwire add true")
+        app.registry.register_tool("peek", lambda input, ctx: "seen", read_only=True)
+        app.registry.register_tool("poke", lambda input, ctx: "done")
+        log = self.tmp / "git.log"
+        self.fake_bin("git", LOG_GIT)
+        with mock.patch.dict(os.environ, {"FAKE_LOG": str(log)}):
+            app.provider.replies[:] = [tool_reply("peek", {}), text_reply("ok")]
+            self.run_turn(app, "look")
+            self.assertFalse(log.exists(), "a read-only call must not run git")
+            app.provider.replies[:] = [tool_reply("poke", {}), text_reply("ok")]
+            self.run_turn(app, "change")
+            self.assertTrue(log.exists(), "any other call is measured")
 
     def test_an_unreadable_state_file_is_reported_not_treated_as_no_invariants(self):
         app = self.app()

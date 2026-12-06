@@ -14,8 +14,8 @@ class AskUserTest(ItemTest):
         self.assertEqual(errors, [])
         self.calls, self.reply = [], None
         ui = SimpleNamespace(
-            ask_text=lambda question: self.calls.append(("ask_text", question)) or self.reply,
-            choose=lambda title, options: self.calls.append(("choose", title, options)) or self.reply,
+            ask_text=lambda question, timeout=None: self.calls.append(("ask_text", question, timeout)) or self.reply,
+            choose=lambda title, options, timeout=None: self.calls.append(("choose", title, options, timeout)) or self.reply,
         )
         self.tool, self.ctx = registry.tools["ask_user"], SimpleNamespace(ui=ui)
 
@@ -29,14 +29,14 @@ class AskUserTest(ItemTest):
         self.use()
         self.reply = "use postgres"
         self.assertEqual(self.tool.run({"question": "  Which database? "}, self.ctx), "use postgres")
-        self.assertEqual(self.calls, [("ask_text", "Which database?")])
+        self.assertEqual(self.calls, [("ask_text", "Which database?", None)])
 
     def test_options_become_a_menu_without_blanks_or_duplicates(self):
         self.use()
         self.reply = "b"
         out = self.tool.run({"question": "Pick", "options": [" a ", "b", "", "b", "  ", 7, "a"]}, self.ctx)
         self.assertEqual(out, "b")
-        self.assertEqual(self.calls, [("choose", "Pick", [("a", "a"), ("b", "b")])])
+        self.assertEqual(self.calls, [("choose", "Pick", [("a", "a"), ("b", "b")], None)])
 
     def test_a_string_for_options_is_an_error_not_a_menu_of_letters(self):
         self.use()
@@ -84,8 +84,22 @@ class AskUserTest(ItemTest):
         self.tool.run({"question": "q", "options": [str(i) for i in range(12)]}, self.ctx)
         self.assertEqual(len(self.calls[0][2]), 9)
 
+    def test_timeout_is_passed_to_the_prompt_and_zero_waits_for_ever(self):
+        self.use(timeout=30)
+        self.reply = "x"
+        self.tool.run({"question": "q"}, self.ctx)
+        self.tool.run({"question": "q", "options": ["x"]}, self.ctx)
+        self.assertEqual([call[-1] for call in self.calls], [30, 30])
+        self.reply = None
+        with self.assertRaisesRegex(ValueError, "^The user gave no answer"):  # a timed-out prompt answers None
+            self.tool.run({"question": "q"}, self.ctx)
+
+    def test_progress_is_not_a_setting(self):
+        _, errors = self.load(ITEM, progress=True)
+        self.assertEqual(len(errors), 1, errors)
+
     def test_bad_values_are_load_errors_naming_the_setting(self):
-        for settings, needle in (({"max_options": 0}, "ask_user.max_options"), ({"no_answer": 3}, "ask_user.no_answer")):
+        for settings, needle in (({"max_options": 0}, "ask_user.max_options"), ({"no_answer": 3}, "ask_user.no_answer"), ({"timeout": -1}, "ask_user.timeout")):
             with self.subTest(settings):
                 _, errors = self.load(ITEM, **settings)
                 self.assertEqual(len(errors), 1, errors)

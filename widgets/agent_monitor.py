@@ -1,17 +1,25 @@
-"""Agent monitor: a live tree of the agents of the session (main, subagents, ...) and /agents to inspect one.
+"""Agent monitor: a live tree of the agents of the session (main, subagents, ...), the session's tool activity and /agents.
 
 A sidebar panel lists one line per agent, indented under the agent that started it: status glyph, name, model, tool
-calls and elapsed time. It is hidden while only the idle main agent exists. ``/agents`` opens a browser in the
-terminal UI: Up/Down select an agent and show its prompt, status, usage, error, recent tool calls and last reply;
-``c`` (``cancel_key``) interrupts the selected running agent (``ctx.cancel_agent``); Esc closes.
+calls and elapsed time. Below it an "Activity" section (from the retired widgets/tool_timeline) shows each turn's tool
+calls as coloured marks and the most used tools as bars. The agent rows are hidden while only the idle main agent
+exists; the Activity section while no tool has been called. ``/agents`` opens a browser in the terminal UI
+(``ctx.ui.screen``): Up/Down select an agent and show its prompt, status, usage, error, recent tool calls and last
+reply; ``c`` (``cancel_key``) interrupts the selected running agent (``ctx.cancel_agent``); Esc closes.
 ``/agents <id|name>`` prints one agent's detail, and ``/agents`` without the terminal UI prints the tree.
+
+Settings from tool_timeline keep their names (``turns``, ``marks``, ``top_tools``, ``bar_width``, ``name_width``);
+its ``glyphs`` and ``styles`` are ``activity_glyphs`` and ``activity_styles`` here because ``glyphs`` is the status
+glyphs of the agent rows, and ``activity`` switches the section off. Settings are stored per item, so a user of
+tool_timeline sets them again under ``widgets/agent_monitor``.
 """
 
 from __future__ import annotations
 
+import re
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from typing import NamedTuple
 
 from minimal.api import MAIN_AGENT, WIDGET_AREAS, theme
@@ -20,16 +28,14 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import ModalScreen
-from textual.widget import Widget
 from textual.widgets import Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-__version__ = "1.2"
-__api__ = "2.3"
+__version__ = "2.0"
+__api__ = "2.4"
 __tags__ = ["agents", "ui", "diagnostics"]
 
 PANEL = "agent_monitor"
-BROWSER = "agent_browser"
 
 DEFAULT_GLYPHS = {
     "running": theme.RUNNING,
@@ -48,6 +54,12 @@ STATUS_COLOR = {
     "max_turns": "warning",
 }
 """Theme colour of each agent status."""
+
+ACTIVITY_GLYPHS = {"ok": "●", "error": "✘", "pending": "◌", "bar_empty": "░"}
+"""Marks of a successful, failed and unfinished call, and the empty part of a bar."""
+
+ACTIVITY_STYLES = {"ok": "success", "error": "error", "pending": "warning", "bar": "accent"}
+"""Style of each mark and of the bars (names, ``$var`` or ``#rrggbb``, as in a panel line)."""
 
 DEFAULTS = {
     "enabled": True,
@@ -68,6 +80,14 @@ DEFAULTS = {
     "cancel_key": "c",
     "close_key": "q",
     "glyphs": DEFAULT_GLYPHS,
+    "activity": True,
+    "turns": 8,
+    "marks": 26,
+    "top_tools": 6,
+    "bar_width": 12,
+    "name_width": 8,
+    "activity_glyphs": ACTIVITY_GLYPHS,
+    "activity_styles": ACTIVITY_STYLES,
 }
 
 SCHEMA = {
@@ -100,7 +120,42 @@ SCHEMA = {
         "description": "Glyph per agent status: running, done, error, interrupted, max_turns. "
         "Missing statuses keep the default."
     },
+    "activity": {"description": "Show the Activity section: each turn's tool calls as marks and calls per tool as bars."},
+    "turns": {"description": "Most recent turns in Activity, one row each (0: no rows).", "min": 0, "max": 100},
+    "marks": {"description": "Most marks on one turn's row; the rest are counted as +N.", "min": 1, "max": 200},
+    "top_tools": {"description": "Tools shown in the calls-per-tool bars (0: no bars).", "min": 0, "max": 50},
+    "bar_width": {"description": "Cells of a calls-per-tool bar.", "min": 1, "max": 60},
+    "name_width": {"description": "Columns for a tool name in the bars; longer names are cut.", "min": 3, "max": 40},
+    "activity_glyphs": {
+        "description": "Glyphs of Activity by key: ok, error, pending (marks), bar_empty. Missing keys keep the default."
+    },
+    "activity_styles": {
+        "description": "Styles of Activity by key: ok, error, pending (marks), bar. Names, $theme_var or #rrggbb, "
+        "space-separated, e.g. 'bold $accent'."
+    },
 }
+
+
+_STYLE_TOKEN = re.compile(
+    r"^(?:\$[A-Za-z][\w-]*|#[0-9A-Fa-f]{6}|bold|italic|underline|reverse|foreground|accent|secondary|success|warning"
+    r"|error|muted|dim|diff_added|diff_removed)$"
+)
+
+
+def _valid_style(value: str) -> bool:
+    return bool(value.split()) and all(_STYLE_TOKEN.match(token) for token in value.split())
+
+
+def _merge(kind: str, defaults: dict, user: dict, check) -> dict:
+    """``defaults`` with the user's ``user`` overrides; ``ValueError`` naming ``kind`` for a bad key or value."""
+    merged = dict(defaults)
+    for key, value in user.items():
+        if key not in defaults:
+            raise ValueError(f"{kind}: unknown key {key!r} (known: {', '.join(defaults)})")
+        if not isinstance(value, str) or not check(value):
+            raise ValueError(f"{kind}.{key}: invalid value {value!r}")
+        merged[key] = value
+    return merged
 
 
 def options(settings) -> dict:
@@ -119,6 +174,10 @@ def options(settings) -> dict:
     for key in ("cancel_key", "close_key"):
         if not opts[key].strip():
             raise ValueError(f"{key} must not be empty")
+    opts["activity_glyphs"] = _merge(
+        "activity_glyphs", ACTIVITY_GLYPHS, settings["activity_glyphs"], lambda v: bool(v) and v.isprintable()
+    )
+    opts["activity_styles"] = _merge("activity_styles", ACTIVITY_STYLES, settings["activity_styles"], _valid_style)
     return opts
 
 
@@ -247,9 +306,17 @@ def make_row(agent, depth: int, now: float, opts: dict | None = None) -> Row:
     return Row("  " * depth, glyph, style, label, " · ".join(p for p in parts if p))
 
 
-def panel_lines(agents, now: float, opts: dict | None = None) -> list | None:
-    """The panel's lines for ``agents`` (``None`` to hide it)."""
+def panel_lines(agents, now: float, opts: dict | None = None, activity: list | None = None) -> list | None:
+    """The panel's lines for ``agents`` followed by the ``activity`` section (``None`` to hide the panel)."""
     opts = opts or DEFAULT_OPTS
+    tree = agent_lines(agents, now, opts)
+    if tree and activity:
+        return [*tree, "", *activity]
+    return tree or activity or None
+
+
+def agent_lines(agents, now: float, opts: dict) -> list | None:
+    """The agent tree's lines (``None`` when :func:`visible` says to hide it)."""
     if not visible(agents, opts):
         return None
     flat = flatten(agents)
@@ -263,6 +330,107 @@ def panel_lines(agents, now: float, opts: dict | None = None) -> list | None:
         row = make_row(agent, depth, now, opts)
         lines.append([row.indent, (row.glyph, row.style), " ", (row.label, "bold"), (f"  {row.details}", "dim")])
     return lines
+
+
+# --- activity (from tool_timeline) ----------------------------------------------------
+
+
+def _bar(fraction: float, width: int, color: str, empty: str) -> list:
+    """A ``width``-cell gauge filled to ``fraction`` in ``color``, with eighth-cell precision, as pieces."""
+    eighths = round(max(0.0, min(1.0, fraction)) * width * 8)
+    full, part = divmod(eighths, 8)
+    filled = "█" * full + ("▏▎▍▌▋▊▉"[part - 1] if part else "")
+    return [(filled, color), (empty * (width - len(filled)), "dim")]
+
+
+def turn_calls(messages: list[dict], live: dict[str, bool]) -> list[list[tuple[str, str]]]:
+    """Per turn, its tool calls as ``(name, state)`` (``ok``, ``error`` or ``pending``); ``live`` maps call ids to
+    ``is_error`` for the results the transcript does not hold yet."""
+    errors: dict[str, bool] = {}
+    for message in messages:
+        if message.get("role") == "user" and isinstance(message.get("content"), list):
+            for block in message["content"]:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    errors[block.get("tool_use_id")] = bool(block.get("is_error"))
+    errors.update(live)
+    turns: list[list[tuple[str, str]]] = []
+    for message in messages:
+        content = message.get("content")
+        if message.get("role") == "user" and isinstance(content, str):
+            turns.append([])
+        elif message.get("role") == "assistant" and isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                if not turns:
+                    turns.append([])
+                error = errors.get(block.get("id"))
+                state = "pending" if error is None else "error" if error else "ok"
+                turns[-1].append((str(block.get("name", "?")), state))
+    return turns
+
+
+def activity_lines(turns: list[list[tuple[str, str]]], opts: dict | None = None) -> list | None:
+    """The Activity section for ``turns`` (see :func:`turn_calls`): a heading, a row of marks per recent turn and the
+    most used tools as bars; ``None`` when no tool was called."""
+    opts = opts or DEFAULT_OPTS
+    calls = [call for turn in turns for call in turn]
+    if not calls:
+        return None
+    glyphs, styles = opts["activity_glyphs"], opts["activity_styles"]
+    errors = sum(state == "error" for _, state in calls)
+    lines: list = [[("activity", "bold"), (f"  {len(calls)} calls · {errors} errors", "dim")]]
+    first = max(0, len(turns) - opts["turns"])
+    for n, turn in enumerate(turns[first:], first + 1):
+        row = [(f"{n:>3} ", "dim"), *((glyphs[state], styles[state]) for _, state in turn[: opts["marks"]])]
+        if len(turn) > opts["marks"]:
+            row.append((f"+{len(turn) - opts['marks']}", "dim"))
+        lines.append(row)
+    if opts["top_tools"]:
+        lines.append("")
+        top = Counter(name for name, _ in calls).most_common(opts["top_tools"])
+        most = top[0][1]
+        width = opts["name_width"]
+        for name, count in top:
+            bar = _bar(count / most, opts["bar_width"], styles["bar"], glyphs["bar_empty"])
+            lines.append([f"{one_line(name, width):<{width}} ", *bar, f" {count}"])
+    return lines
+
+
+class Activity:
+    """The Activity section, cached per transcript state; ``live`` follows the tool results of the turn running."""
+
+    def __init__(self, opts: dict) -> None:
+        self.opts = opts
+        self.errors: dict[str, bool] = {}
+        self.version = 0
+        self._key: tuple | None = None
+        self._lines: list | None = None
+
+    def live(self, ctx, event: dict) -> None:
+        if event["kind"] == "start":
+            changed = bool(self.errors)
+            self.errors.clear()
+        elif event["kind"] == "tool_result":
+            changed = True
+            self.errors[event["call"]["id"]] = bool(event["result"].get("is_error"))
+        else:
+            return
+        if changed:
+            self.version += 1
+
+    def lines(self, messages: list[dict]) -> list | None:
+        key = (
+            id(messages),
+            len(messages),
+            id(messages[0]) if messages else 0,
+            id(messages[-1]) if messages else 0,
+            self.version,
+        )
+        if key != self._key:
+            self._lines = activity_lines(turn_calls(messages, self.errors), self.opts)
+            self._key = key
+        return self._lines
 
 
 def tree_text(agents, now: float, opts: dict | None = None) -> str:
@@ -476,31 +644,6 @@ class AgentsScreen(ModalScreen[None]):
         self.dismiss(None)
 
 
-class AgentBrowser(Widget):
-    """Invisible: opens the :class:`AgentsScreen` for ``/agents`` and blocks the command until it closes."""
-
-    DEFAULT_CSS = "AgentBrowser { display: none; height: 0; }"
-
-    def __init__(self, monitor: Monitor, opts: dict) -> None:
-        super().__init__()
-        self.monitor = monitor
-        self.opts = opts
-        self._done: threading.Event | None = None
-
-    def browse(self, ctx) -> None:
-        """Called from the command's worker thread: show the screen and wait until it is closed."""
-        done = threading.Event()
-        self._done = done
-        screen = AgentsScreen(ctx, self.monitor, self.opts)
-        self.app.call_from_thread(self.app.push_screen, screen, lambda _result: done.set())
-        done.wait()
-        self._done = None
-
-    def on_unmount(self) -> None:  # e.g. extensions reloaded while open: release the waiting command
-        if self._done is not None:
-            self._done.set()
-
-
 # --- registration ----------------------------------------------------------------------
 
 
@@ -511,8 +654,10 @@ def register(minimal) -> None:
     opts = options(settings)
     monitor = Monitor(opts)
 
+    activity = Activity(opts)
+
     def render(ctx):
-        return panel_lines(ctx.agents(), time.time(), opts)
+        return panel_lines(ctx.agents(), time.time(), opts, activity.lines(ctx.messages) if opts["activity"] else None)
 
     def agents(args, ctx):
         found = ctx.agents()
@@ -526,12 +671,11 @@ def register(minimal) -> None:
                 raise ValueError(f"no agent {one_line(args, 40)!r}; run /agents to list them")
             print(format_detail(agent, now, *monitor.trace(agent.id), opts=opts))
             return
-        browser = ctx.widget(BROWSER)
-        if browser is None:
+        try:
+            ctx.ui.screen(lambda dismiss: AgentsScreen(ctx, monitor, opts))
+        except RuntimeError:  # the plain terminal has no screens
             print(tree_text(found, now, opts))
             print("(The interactive browser needs the terminal UI; /agents <id|name> prints one agent in full.)")
-            return
-        browser.browse(ctx)
 
     def poke(event: dict) -> None:
         invalidate = getattr(event.get("ctx"), "invalidate", None)
@@ -552,8 +696,8 @@ def register(minimal) -> None:
             order=opts["order"],
             title=opts["title"] or None,
             collapsible=True,
+            live=activity.live,
         )
-    minimal.register_widget(BROWSER, lambda ctx: AgentBrowser(monitor, opts), area="bottom")
     minimal.register_command(
         "agents", agents, description="show the agent tree; /agents opens a browser, /agents <id|name> prints one agent"
     )

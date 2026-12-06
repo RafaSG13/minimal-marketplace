@@ -138,6 +138,37 @@ class FenceTest(ItemTest):
         self.assertTrue(self.state_file().is_relative_to(self.tmp / "home"))
         self.assertEqual(sorted(p.name for p in self.repo.iterdir() if p.name != ".git"), ["docs", "src"])
 
+    def test_register_creates_no_data_folder_and_the_fence_is_written_atomically(self):
+        app = self.app()
+        self.assertFalse(self.state_file().parent.exists())
+        with mock.patch("os.replace", wraps=os.replace) as replace:
+            self.command(app, "/fence src")
+        self.assertEqual(replace.call_args.args[1], self.state_file())
+        self.assertEqual(sorted(p.name for p in self.state_file().parent.iterdir()), ["state.json"])
+
+    def test_the_panel_and_the_status_show_the_last_measured_diff_without_running_git(self):
+        app = self.app(status=True)
+        self.command(app, "/fence src --lines 10")
+        ctx = self.ctx(cwd=self.repo)
+        self.assertIn("budget 0/10 lines", app.registry.panels["fence"].render(ctx))
+        self.call(app, "write", {"path": "src/a.py", "content": "one\nTWO\n"})  # 1 removed + 1 added
+        log = self.tmp / "git.log"
+        self.fake_bin("git", '#!/bin/sh\necho "$@" >> "$FAKE_LOG"\nexit 1\n')
+        with mock.patch.dict(os.environ, {"FAKE_LOG": str(log)}):
+            self.assertIn("budget 2/10 lines", app.registry.panels["fence"].render(ctx))
+            self.assertEqual(app.registry.status["fence"].render(ctx), "fence src/** 2/10")
+        self.assertFalse(log.exists(), "a redraw must not run git")
+
+    def test_a_read_only_call_does_not_measure_the_diff_again(self):
+        app = self.app()
+        self.command(app, "/fence src --lines 10")
+        app.registry.register_tool("peek", lambda input, ctx: "seen", read_only=True)
+        log = self.tmp / "git.log"
+        self.fake_bin("git", '#!/bin/sh\necho "$@" >> "$FAKE_LOG"\nexit 1\n')
+        with mock.patch.dict(os.environ, {"FAKE_LOG": str(log)}):
+            self.call(app, "peek", {})
+            self.assertFalse(log.exists())
+
     def test_a_fence_planted_inside_the_repository_is_ignored_and_left_untouched(self):
         planted = self.repo / ".minimal" / "state" / "fence.json"
         planted.parent.mkdir(parents=True)

@@ -24,7 +24,7 @@ import json
 import os
 import re
 
-__version__ = "1.2"
+__version__ = "1.3"
 __api__ = "2.3"
 __tags__ = ["theme"]
 
@@ -337,11 +337,15 @@ def register(minimal):
         secondary_hue_offset=settings["secondary_hue_offset"],
         bg_saturation=settings["bg_saturation"],
     )
-    folder = minimal.data_dir("global")
-    path = folder / FILE
-    try:
-        saved = load_saved(path)
-    except ValueError:  # the command names the problem when the user next builds a theme
+    def data_folder():
+        return minimal.data_dir("global")
+
+    def saved_path():
+        return data_folder() / FILE
+
+    try:  # the saved themes must be registered at load; a data folder that cannot be made means none saved yet
+        saved = load_saved(saved_path())
+    except (ValueError, OSError):  # the command names the problem when the user next builds a theme
         saved = {}
     for name, (accent, mode, colors) in saved.items():
         minimal.register_theme(name, **build_theme(accent, mode, colors=colors, **options))
@@ -354,9 +358,9 @@ def register(minimal):
 
     def store(themes):
         try:
-            save(path, themes)
+            save(saved_path(), themes)
         except OSError as e:
-            raise ValueError(f"cannot save the theme to {path} ({e}); make that folder writable") from e
+            raise ValueError(f"cannot save the theme to {saved_path()} ({e}); make that folder writable") from e
 
     def known(themes, name):
         if name not in themes:
@@ -365,7 +369,7 @@ def register(minimal):
         return themes[name]
 
     def listing():
-        themes = load_saved(path)
+        themes = load_saved(saved_path())
         if not themes:
             print("No saved themes. Make one with /theme_builder <name> <#rrggbb> [dark|light].")
         for name, (accent, mode, colors) in sorted(themes.items()):
@@ -373,7 +377,7 @@ def register(minimal):
             print(f"{name}: {accent} {mode}{extra}")
 
     def delete(name, ctx):
-        themes = load_saved(path)
+        themes = load_saved(saved_path())
         known(themes, name)
         del themes[name]
         store(themes)
@@ -381,8 +385,8 @@ def register(minimal):
         print(f"Theme {name!r} deleted.")
 
     def export(name):
-        accent, mode, colors = known(load_saved(path), name)
-        target = folder / "export" / "themes" / f"{name.replace('-', '_')}.py"
+        accent, mode, colors = known(load_saved(saved_path()), name)
+        target = data_folder() / "export" / "themes" / f"{name.replace('-', '_')}.py"
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(export_source(name, build_theme(accent, mode, colors=colors, **options)), encoding="utf-8")
@@ -401,12 +405,12 @@ def register(minimal):
             raise ValueError(USAGE)
         name, accent, mode, colors = parse_args(args)
         theme = build_theme(accent, mode, colors=colors, **options)
-        themes = load_saved(path)
+        themes = load_saved(saved_path())
         themes[name] = (accent, mode, colors)
         store(themes)
         reload(ctx)
         note = f" (accent adjusted to {theme['accent']} for readability)" if theme["accent"] != accent else ""
-        print(f"Theme {name!r} ({mode}) saved{note}. Pick it with /theme {name}; it is kept across restarts in {path}.")
+        print(f"Theme {name!r} ({mode}) saved{note}. Pick it with /theme {name}; it is kept across restarts in {saved_path()}.")
 
     minimal.register_command(
         "theme_builder",

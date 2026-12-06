@@ -28,12 +28,18 @@ def fake_termaid(calls):
         calls.append((src, options))
         if src.startswith("bad"):
             raise ValueError("no such diagram")
+        if src.startswith("blank"):
+            return "  "
         return "\n".join(f"[{line}]" for line in src.splitlines())
+
+    def fit_to_width(draw, result, width, **options):
+        calls.append(("fit", width, options))
+        return result
 
     package = types.ModuleType("termaid")
     package.render = render
     utils = types.ModuleType("termaid.utils")
-    utils.fit_to_width = lambda draw, result, width, **options: result
+    utils.fit_to_width = fit_to_width
     package.utils = utils
     return {"termaid": package, "termaid.utils": utils}
 
@@ -119,6 +125,70 @@ class MermaidTest(ItemTest):
         self.assertIn("```mermaid", self.app.context.system_prompt())
         self.renderer(prompt_hint=False)
         self.assertNotIn("```mermaid", self.app.context.system_prompt())
+
+    def test_a_redraw_costs_nothing_but_another_width_is_another_drawing(self):
+        render = self.renderer()
+        self.assertEqual(render(None, self.block("a\nb")), ["[a]", "[b]"])
+        renders = len([c for c in self.calls if c[0] != "fit"])
+        self.assertEqual(render(None, self.block("a\nb")), ["[a]", "[b]"])
+        self.assertEqual(len([c for c in self.calls if c[0] != "fit"]), renders)
+        render(None, self.block("a\nb", width=60))
+        self.assertGreater(len([c for c in self.calls if c[0] != "fit"]), renders)
+
+    def test_the_cache_is_bounded_and_errors_are_cached_too(self):
+        render = self.renderer()
+        for n in range(100):
+            render(None, self.block(f"n{n}"))
+        before = len(self.calls)
+        render(None, self.block("n99"))  # recent: remembered
+        self.assertEqual(len(self.calls), before)
+        render(None, self.block("n0"))  # old: forgotten, drawn again
+        self.assertGreater(len(self.calls), before)
+        before = len(self.calls)
+        render(None, self.block("bad one"))
+        render(None, self.block("bad one"))
+        self.assertEqual(len([c for c in self.calls[before:] if c[0] != "fit"]), 1)
+
+    def test_a_drawing_with_nothing_in_it_is_reported(self):
+        rows = self.renderer()(None, self.block("blank"))
+        self.assertIn("nothing to draw", rows[-1][0][0])
+
+    def test_a_huge_source_notice_is_short(self):
+        rows = self.renderer(max_source_chars=200)(None, self.block("a\n" * 150))
+        self.assertIn("over max_source_chars", rows[-1][0][0])
+        self.assertLessEqual(len(rows), 12 + 2)
+
+    def test_a_streaming_diagram_over_the_stream_limit_waits_for_its_fence_to_close(self):
+        render = self.renderer(max_stream_chars=100)
+        source = "x\n" * 80
+        self.assertIsNone(render(None, self.block(source, closed=False)))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(render(None, self.block(source, closed=True))), 80)
+
+    def test_termaid_options_also_reach_the_width_fit(self):
+        self.renderer(termaid={"padding_x": 2})(None, self.block("a"))
+        fit = next(c for c in self.calls if c[0] == "fit")
+        self.assertEqual(fit[2]["padding_x"], 2)
+
+    def test_each_bad_termaid_option_value_is_a_load_error(self):
+        for options, needle in (
+            ({"padding_x": "wide"}, "padding_x"),
+            ({"padding_x": -1}, "padding_x"),
+            ({"rounded_edges": 1}, "rounded_edges"),
+            ({"arrow_style": "fancy"}, "arrow_style"),
+        ):
+            with self.subTest(options):
+                _, errors = self.load(ITEM, termaid=options)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(needle, errors[0])
+
+    def test_disabled_registers_no_renderer(self):
+        app = self.make_app(ITEM, [], settings={"enabled": False})
+        self.assertNotIn("fence:mermaid", app.registry.renderers)
+
+    def test_source_lines_shown_instead_of_a_drawing_are_cleaned(self):
+        rows = self.renderer()(None, self.block("bad\x1b[31m\nx"))
+        self.assertEqual(rows[0], "bad [31m")
 
 
 @unittest.skipUnless(importlib.util.find_spec("termaid"), "termaid is not installed here")

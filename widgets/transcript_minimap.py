@@ -7,7 +7,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.widgets import Static
 
-__version__ = "1.6"
+__version__ = "1.7"
 __api__ = "2.3"
 __tags__ = ["ui"]
 
@@ -99,7 +99,7 @@ class TranscriptMinimap(Static):
     def __init__(self, settings):
         super().__init__()
         self.settings = settings
-        self.colors = merge_colors(settings["colors"])
+        self.kind_colors = merge_colors(settings["colors"])
         self.cell = settings["glyph"] + " "
         self.display = False
         self._kinds: list[str] | None = None
@@ -135,7 +135,7 @@ class TranscriptMinimap(Static):
         shown = kinds[self._first :]
         lines = [Content.assemble((f"{len(blocks)} blocks", "$dim"))]
         for start in range(0, len(shown), cols):
-            lines.append(Content.assemble(*((self.cell, self.colors[k]) for k in shown[start : start + cols])))
+            lines.append(Content.assemble(*((self.cell, self.kind_colors[k]) for k in shown[start : start + cols])))
         self.update(Content("\n").join(lines))
         self.display = True
 

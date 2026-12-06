@@ -167,6 +167,11 @@ class CrystallizeTest(ItemTest):
         out, _, _ = self.run_command(registry, "all", messages=habits(denied=None), choose=["tool:0"], names=[])
         self.assertEqual(out.strip().splitlines()[-1], "Skipped: no name given")
 
+    def test_a_custom_name_pattern_is_named_in_the_refusal(self):
+        registry = self.load_item(tool_name_pattern="[a-z]+")
+        out, _, _ = self.run_command(registry, "all", messages=habits(denied=None), choose=["tool:0"], names=["lint_all"])
+        self.assertEqual(out.strip().splitlines()[-1], "Skipped: 'lint_all' is not a valid tool name (use [a-z]+)")
+
     def test_a_symlinked_tools_folder_cannot_take_the_tool_outside_the_project(self):
         outside = self.tmp / "outside"
         outside.mkdir()

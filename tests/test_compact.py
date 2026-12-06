@@ -7,10 +7,13 @@ keeps, and how a bad setting or a failing summary request is reported.
 
 import contextlib
 import io
+import json
+import sys
 import threading
 import unittest
 from unittest import mock
 
+from minimal.extensions import loader
 from minimal.providers.base import Reply, Usage
 
 from support import ROOT, ItemTest, RecordingProvider, text_reply
@@ -238,6 +241,98 @@ class CompactTest(ItemTest):
         self.assertIn("compact", registry.commands)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), before)
         self.assertEqual(threading.active_count(), threads)
+
+    # --- more of the same, through the settings ----------------------------------------------------------------
+
+    def windowed_app(self, window, settings):
+        """An app whose model has a real context window (the top-level ``context_window`` setting)."""
+        self.write_settings(compact=settings)
+        data = {"context_window": window, "extensions": {"settings": self._settings}}
+        (self.tmp / "settings.json").write_text(json.dumps(data))
+        return self.make_app(ITEM, [], session_id="old", frontend=mock.Mock())
+
+    def test_the_defaults_are_what_the_item_always_did(self):
+        app = self.app([full("answer", 100_000), text_reply("SUMMARY")])
+        ext = sys.modules[loader.module_name(ROOT / ITEM)]
+        self.assertEqual(
+            dict(ext.DEFAULTS),
+            {
+                "auto": True,
+                "compact_at": 100_000,
+                "window_ratio": 0.0,
+                "keep_last": 1,
+                "summary_prompt": ext.SUMMARY_REQUEST,
+                "model": "",
+                "reasoning_effort": "",
+                "notify": False,
+            },
+        )
+        self.run_turn(app, "q")
+        self.assertEqual(texts(app.messages), [SUMMARY_PREFIX + "SUMMARY", ACK, "q", "answer"])
+
+    def test_window_ratio_follows_the_models_real_window(self):
+        app = self.windowed_app(1000, {"window_ratio": 0.5})
+        app.provider = RecordingProvider([full("answer", 498)])
+        self.assertEqual(app.context.context_window, 1000)
+        self.run_turn(app, "q")
+        self.assertFalse(self.compacted(app))  # 499 tokens of a 500 threshold; the default 100000 would not compact either
+        app.provider.replies = [full("answer", 499), text_reply("S")]
+        self.run_turn(app, "q")
+        self.assertTrue(self.compacted(app))
+
+    def test_window_ratio_also_governs_the_middle_of_a_turn(self):
+        (self.tmp / "f.txt").write_text("x")
+        app = self.windowed_app(1000, {"window_ratio": 0.1})
+        app.messages[:] = exchange("q0", "a0")
+        read = {"type": "tool_use", "id": "r1", "name": "read", "input": {"path": "f.txt"}}
+        app.provider = RecordingProvider(
+            [
+                Reply(content=[read], stop_reason="tool_use", usage=Usage(input_tokens=100, output_tokens=1)),
+                text_reply("SUMMARY"),
+                text_reply("done"),
+            ]
+        )
+        self.run_turn(app, "q")
+        self.assertEqual(app.provider.requests[2].messages[0]["content"], SUMMARY_PREFIX + "SUMMARY")
+
+    def test_keep_last_keeps_that_many_recent_exchanges_word_for_word_tool_calls_included(self):
+        app = self.app(settings={"keep_last": 2})
+        app.messages[:] = [
+            *exchange("q1", "a1"),
+            {"role": "user", "content": "q2"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "read", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "file"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "a2"}]},
+        ]
+        app.provider.replies = [text_reply("SUMMARY")]
+        self.run_command(app, "/compact")
+        self.assertEqual(texts(app.messages), [SUMMARY_PREFIX + "SUMMARY", ACK, "q1", "a1", "q2", "a2"])
+        self.assertEqual([m["role"] for m in app.messages], ["user", "assistant"] * 3)
+
+    def test_the_default_summary_request_offers_the_tools_as_before(self):
+        app = self.app([full("answer", 100_000), text_reply("S")])
+        self.run_turn(app, "q")
+        self.assertEqual(app.provider.requests[1].tools, app.provider.requests[0].tools)
+
+    def test_notify_reports_a_skipped_compaction(self):
+        app = self.app([full("answer", 100_000), Reply(content=[], stop_reason="end_turn")], settings={"notify": True})
+        self.run_turn(app, "q")
+        self.frontend.notify.assert_called_once_with("compact: skipped: the model did not return a summary", "warning")
+        self.assertFalse(self.compacted(app))
+
+    def test_a_reply_with_thinking_blocks_still_yields_the_summary_text(self):
+        app = self.app(settings={"reasoning_effort": "high"})
+        app.messages[:] = exchange("q", "a")
+        thinking = {"type": "thinking", "thinking": "hmm", "signature": "sig"}
+        app.provider.replies = [Reply(content=[thinking, {"type": "text", "text": "SUMMARY"}], stop_reason="end_turn")]
+        self.run_command(app, "/compact")
+        self.assertEqual(app.messages[0]["content"], SUMMARY_PREFIX + "SUMMARY")
+
+    def test_a_reasoning_effort_that_does_not_exist_or_an_auto_that_is_not_a_boolean_fails_the_load(self):
+        for settings, key in (({"reasoning_effort": "extreme"}, "reasoning_effort"), ({"auto": "yes"}, "auto")):
+            with self.subTest(settings=settings):
+                _, errors = self.load(ITEM, **settings)
+                self.assertTrue(any(f"compact.{key}" in e for e in errors), errors)
 
     def test_metadata(self):
         source = (ROOT / ITEM).read_text()

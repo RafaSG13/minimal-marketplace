@@ -1,15 +1,20 @@
 """tools/web_search: the Brave API is replaced by a patched ``urllib.request.urlopen``; no network."""
 
+import contextlib
 import io
 import json
 import os
 import socket
+import threading
+import time
 import unittest
 import urllib.error
 from contextlib import nullcontext
 from unittest import mock
 
-from support import ItemTest
+from minimal.providers.base import Reply
+
+from support import ItemTest, RecordingProvider, text_reply
 
 ITEM = "tools/web_search.py"
 KEYS_URL = "https://api-dashboard.search.brave.com/app/keys"
@@ -179,6 +184,104 @@ class WebSearchTest(ItemTest):
         self.use()
         self.assertEqual(self.search({"web": {"results": []}}, query="x"), "No results")
         self.assertEqual(self.search([], query="x"), "No results")  # an endpoint answering a list
+
+    # --- settings, and what the request looks like -------------------------------------------------------------
+
+    def searching(self, answer=None, **input):
+        """``(output, request, timeout, progress notes)`` of a search with the key set."""
+        notes, sent = [], []
+
+        def urlopen(request, timeout):
+            sent.append((request, timeout))
+            return nullcontext(io.BytesIO(json.dumps(answer or payload(1, "word " * 30)).encode()))
+
+        with mock.patch.dict(os.environ, {"BRAVE_API_KEY": "k", "ALT_KEY": "alt"}), mock.patch("urllib.request.urlopen", urlopen):
+            out = self.registry.tools["web_search"].run(input, self.ctx(progress=notes.append))
+        return out, sent[0][0], sent[0][1], notes
+
+    def test_the_defaults_send_a_five_result_request_with_a_20_s_timeout_and_show_progress(self):
+        self.use()
+        out, request, timeout, notes = self.searching(query="docs")
+        self.assertEqual(request.full_url, "https://api.search.brave.com/res/v1/web/search?q=docs&count=5")
+        self.assertEqual(timeout, 20)
+        self.assertIsNone(request.get_header("User-agent"))
+        self.assertEqual(request.get_header("X-subscription-token"), "k")
+        self.assertIn("word " * 30, out.replace("  ", " "))
+        self.assertEqual(notes, ["searching: docs", None])
+
+    def test_the_query_is_encoded_and_a_count_above_the_api_limit_is_cut_to_20(self):
+        self.use()
+        _, request, _, _ = self.searching(query=" textual docs ", count=50)
+        self.assertEqual(request.full_url, "https://api.search.brave.com/res/v1/web/search?q=textual+docs&count=20")
+
+    def test_count_max_count_and_the_schema_follow_the_settings(self):
+        tool = self.use(count=3, max_count=7)
+        self.assertIn("default 3, max 7", tool.input_schema["properties"]["count"]["description"])
+        self.assertTrue(self.searching(query="x")[1].full_url.endswith("count=3"))
+        self.assertTrue(self.searching(query="x", count=50)[1].full_url.endswith("count=7"))
+
+    def test_a_count_above_max_count_shows_in_the_schema_as_the_clamped_value(self):
+        tool = self.use(count=9, max_count=3)
+        self.assertIn("default 3, max 3", tool.input_schema["properties"]["count"]["description"])
+
+    def test_timeout_user_agent_and_endpoint_are_sent(self):
+        self.use(timeout=5, user_agent="me/1", endpoint="https://search.test/api")
+        _, request, timeout, _ = self.searching(query="x")
+        self.assertEqual(timeout, 5)
+        self.assertEqual(request.get_header("User-agent"), "me/1")
+        self.assertTrue(request.full_url.startswith("https://search.test/api?q=x"))
+
+    def test_country_language_and_safesearch_are_added_when_set(self):
+        self.use(country="DE", language="de", safesearch="strict")
+        url = self.searching(query="x")[1].full_url
+        self.assertTrue(url.endswith("&country=DE&search_lang=de&safesearch=strict"), url)
+
+    def test_the_key_variable_is_a_setting(self):
+        self.use(key_env="ALT_KEY")
+        self.assertEqual(self.searching(query="x")[1].get_header("X-subscription-token"), "alt")
+
+    def test_progress_can_be_turned_off(self):
+        self.use(progress=False)
+        self.assertEqual(self.searching(query="x")[3], [])
+
+    def test_bad_values_are_load_errors_that_keep_the_default(self):
+        for settings, needle in (
+            ({"count": 0}, "web_search.count"),
+            ({"timeout": 0}, "web_search.timeout"),
+            ({"safesearch": "max"}, "web_search.safesearch"),
+            ({"clip": "x"}, "web_search.clip"),
+        ):
+            with self.subTest(settings):
+                registry, errors = self.load(ITEM, **settings)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(needle, errors[0])
+                self.assertIn("web_search", registry.tools)
+
+    def test_parallel_searches_each_keep_their_own_progress_slot(self):
+        """Through a real app: two searches in one reply are in flight together and neither clears the other's note."""
+        frontend = mock.Mock()
+        frontend.theme_name.return_value = None
+        shown, ready = [], threading.Barrier(2)
+        frontend.progress = shown.append
+        app = self.make_app(ITEM, [], frontend=frontend)
+
+        def urlopen(request, timeout):
+            ready.wait(5)  # both searches are inside the request when this returns
+            time.sleep(0.05 if "q=a" in request.full_url else 0.3)  # "a" ends first
+            return nullcontext(io.BytesIO(json.dumps(payload()).encode()))
+
+        def call(id, query):
+            return {"type": "tool_use", "id": id, "name": "web_search", "input": {"query": query}}
+
+        app.provider = RecordingProvider(
+            [Reply(content=[call("a", "a"), call("b", "b")], stop_reason="tool_use"), text_reply("done")]
+        )
+        with mock.patch.dict(os.environ, {"BRAVE_API_KEY": "k"}), mock.patch("urllib.request.urlopen", urlopen):
+            with contextlib.redirect_stdout(io.StringIO()):
+                app.run_turn("go")
+        self.assertTrue(any(text and "(+1 more)" in text for text in shown), shown)  # both were live at once
+        self.assertIn("searching: b", shown)  # "b" is still shown after "a" ended and cleared only its own slot
+        self.assertIsNone(shown[-1])
 
 
 if __name__ == "__main__":

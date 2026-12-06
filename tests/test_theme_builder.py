@@ -4,17 +4,54 @@ The item is a user command with no model tools, so there is nothing to confirm: 
 """
 
 import contextlib
+import importlib.util
 import io
 import json
 import sys
 import unittest
 from unittest import mock
 
+from pathlib import Path
+
+from minimal import config
 from minimal.extensions import loader, marketplace
+from minimal.extensions.loader import load_extensions
+from minimal.extensions.registry import THEME_COLORS, Registry
 
 from support import ROOT, ItemTest
 
 ITEM = "extensions/theme_builder.py"
+
+TEXT_COLORS = (
+    "foreground", "accent", "secondary", "success", "warning", "error", "muted", "code", "model", "path",
+    "git_clean", "git_dirty", "diff_added", "diff_removed",
+)  # fmt: skip
+
+
+def rgb(color):
+    return tuple(int(color[i : i + 2], 16) for i in (1, 3, 5))
+
+
+def luminance(color):
+    """WCAG relative luminance, written out here independently of the item under test."""
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (v / 255 for v in rgb(color)))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def ratio(a, b):
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def user_settings(ext_id, values):
+    layer = config.Layer("global", Path("settings.json"), {"extensions.settings": {ext_id: values}})
+    return config.Settings(layers=(layer,))
+
+
+def load_one(tmp, path, settings=None):
+    registry = Registry()
+    _, errors = load_extensions(registry, str(tmp), settings or config.Settings(), extra=[path])
+    return registry, errors
 
 
 class ThemeBuilderTest(ItemTest):
@@ -193,6 +230,195 @@ class ThemeBuilderTest(ItemTest):
             with self.assertRaisesRegex(ValueError, rf"cannot save the theme to {self.saved} \(read-only file system\); make that folder writable"):
                 self.run_command("ocean #4fc3f7 dark")
         self.assertEqual(self.reloads, 0)
+
+    # --- the palette builder and its helpers, beyond the command ---------------------------------------------------
+
+    def test_every_theme_has_the_registry_keys_and_readable_text_for_any_accent(self):
+        self.start()
+        accents = ["#000000", "#ffffff", "#808080", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#4fc3f7", "#123", "f0a"]
+        accents += [f"#{c:02x}{c * 3 % 256:02x}{c * 7 % 256:02x}" for c in range(0, 256, 17)]
+        for accent in accents:
+            for mode in ("dark", "light"):
+                theme = self.module.build_theme(accent, mode)
+                self.assertEqual(theme.pop("dark"), mode == "dark")
+                self.assertEqual(set(theme), {"background", "foreground", "accent", *THEME_COLORS})
+                for text in (*TEXT_COLORS, "muted"):
+                    for background in ("background", "surface", "panel", "user_bg"):
+                        with self.subTest(accent=accent, mode=mode, text=text, background=background):
+                            self.assertGreaterEqual(ratio(theme[text], theme[background]), 4.5)
+                with self.subTest(accent=accent, mode=mode, text="dim"):
+                    self.assertGreaterEqual(ratio(theme["dim"], theme["panel"]), 4.5)
+                    self.assertGreaterEqual(ratio(theme["dim"], theme["background"]), 4.5)
+                with self.subTest(accent=accent, mode=mode, text="border"):
+                    self.assertGreaterEqual(ratio(theme["border"], theme["background"]), 3.0)
+
+    def test_accent_that_already_reads_is_kept_and_one_that_does_not_is_adjusted(self):
+        self.start()
+        self.assertEqual(self.module.build_theme("#4fc3f7", "dark")["accent"], "#4fc3f7")
+        self.assertNotEqual(self.module.build_theme("#4fc3f7", "light")["accent"], "#4fc3f7")
+        self.assertNotEqual(self.module.build_theme("#0b1622", "dark")["accent"], "#0b1622")
+
+    def test_dark_theme_is_dark_and_light_theme_is_light(self):
+        self.start()
+        dark, light = self.module.build_theme("#4fc3f7", "dark"), self.module.build_theme("#4fc3f7", "light")
+        self.assertLess(luminance(dark["background"]), 0.05)
+        self.assertGreater(luminance(light["background"]), 0.8)
+
+    def test_hex_forms_and_bad_colours(self):
+        self.start()
+        self.assertEqual(self.module.parse_hex("#4FC3F7"), (79, 195, 247))
+        self.assertEqual(self.module.parse_hex("4fc3f7"), (79, 195, 247))
+        self.assertEqual(self.module.parse_hex("#fa0"), (255, 170, 0))
+        self.assertEqual(self.module.parse_hex(" #4fc3f7 "), (79, 195, 247))
+        for bad in ("", "#", "#12345", "#1234567", "#gggggg", "blue", "##4fc3f7", "rgb(1,2,3)", "#4fc3f7\n#fff"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "not a hex colour.*#rrggbb"):
+                self.module.parse_hex(bad)
+
+    def test_build_theme_rejects_a_bad_mode_and_a_bad_accent(self):
+        self.start()
+        with self.assertRaisesRegex(ValueError, "dark or light"):
+            self.module.build_theme("#4fc3f7", "sepia")
+        with self.assertRaisesRegex(ValueError, "not a hex colour"):
+            self.module.build_theme("teal", "dark")
+
+    def test_parse_args(self):
+        self.start()
+        self.assertEqual(self.module.parse_args("ocean #4FC3F7"), ("ocean", "#4fc3f7", "dark", {}))
+        self.assertEqual(self.module.parse_args("  sun_2   fa0   LIGHT "), ("sun_2", "#ffaa00", "light", {}))
+        self.assertEqual(
+            self.module.parse_args("ocean #4fc3f7 --error #F00 light --secondary=#00f"),
+            ("ocean", "#4fc3f7", "light", {"error": "#ff0000", "secondary": "#0000ff"}),
+        )
+        for bad, message in (
+            ("", "usage"),
+            ("ocean", "usage"),
+            ("a #fff dark extra", "usage"),
+            ("Ocean #fff", "lowercase"),
+            ("-x #fff", "lowercase"),
+            ("o" * 33 + " #fff", "lowercase"),
+            ("minimal #fff", "cannot be replaced"),
+            ("ocean nope", "not a hex colour"),
+            ("ocean #fff blue", "dark or light"),
+            ("list #fff", "subcommand"),
+            ("ocean #fff --glow #fff", "unknown option"),
+            ("ocean #fff --error", "needs a colour"),
+            ("ocean #fff --error red", "not a hex colour"),
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
+                self.module.parse_args(bad)
+
+    def test_saved_file_round_trip_and_corruption(self):
+        self.start()
+        path = self.tmp / "themes.json"
+        self.assertEqual(self.module.load_saved(path), {})
+        self.module.save(path, {"b": ("#4fc3f7", "dark", {}), "a": ("#ffaa00", "light", {"error": "#ff0000"})})
+        self.assertEqual(list(json.loads(path.read_text())), ["a", "b"])
+        self.assertEqual(
+            self.module.load_saved(path), {"a": ("#ffaa00", "light", {"error": "#ff0000"}), "b": ("#4fc3f7", "dark", {})}
+        )
+        for content in ("{", "[]", '{"x": 1}', '{"x": {"accent": "teal", "mode": "dark"}}', '{"X": {"accent": "#fff", "mode": "dark"}}'):
+            path.write_text(content)
+            with self.subTest(content=content), self.assertRaisesRegex(ValueError, "themes.json.*delete it"):
+                self.module.load_saved(path)
+
+    def test_a_second_build_keeps_the_first_and_every_later_load_registers_both(self):
+        self.start()
+        self.run_command("ocean #4fc3f7 dark")
+        self.run_command("sun #ffaa00 light")
+        themes = self.start().themes
+        self.assertEqual(sorted(themes), ["ocean", "sun"])
+        self.assertEqual((themes["ocean"].dark, themes["sun"].dark), (True, False))
+        self.assertEqual(themes["ocean"].colors["accent"], "#4fc3f7")
+
+    def test_settings_shape_the_generated_themes_and_are_validated(self):
+        spec = self.start().declared_settings["theme_builder"]
+        self.assertEqual(
+            spec.defaults, {"text_ratio": 4.5, "dim_ratio": 4.5, "secondary_hue_offset": 40, "bg_saturation": 0.5}
+        )
+        self.assertEqual(set(spec.schema), set(spec.defaults))
+        self.assertTrue(all("description" in entry for entry in spec.schema.values()))
+        for key, value in (("text_ratio", 99.0), ("dim_ratio", "high"), ("secondary_hue_offset", 400), ("bg_saturation", -1.0)):
+            _, errors = load_one(self.tmp, ROOT / ITEM, user_settings("theme_builder", {key: value}))
+            self.assertEqual(len(errors), 1, key)
+            self.assertIn(f"extensions.settings.theme_builder.{key}", errors[0])
+
+    def test_text_ratio_dim_ratio_hue_offset_and_saturation_change_the_palette(self):
+        self.start()
+        base = self.module.build_theme("#4fc3f7", "dark")
+        strong = self.module.build_theme("#4fc3f7", "dark", text_ratio=8.0, dim_ratio=6.0)
+        for text in ("accent", "error", "success", "muted", "foreground"):
+            self.assertGreaterEqual(ratio(strong[text], strong["panel"]), 8.0 if text != "foreground" else 7.0)
+        self.assertGreaterEqual(ratio(strong["dim"], strong["panel"]), 6.0)
+        self.assertGreater(ratio(strong["dim"], strong["background"]), ratio(base["dim"], base["background"]))
+        self.assertNotEqual(base["dim"], strong["dim"])
+        self.assertNotEqual(self.module.build_theme("#4fc3f7", secondary_hue_offset=120)["secondary"], base["secondary"])
+        self.assertEqual(self.module.build_theme("#4fc3f7", secondary_hue_offset=0)["secondary"], base["accent"])
+        grey = self.module.build_theme("#4fc3f7", bg_saturation=0.0)["background"]
+        self.assertEqual(len(set(rgb(grey))), 1)
+        self.assertGreater(len(set(rgb(base["background"]))), 1)
+
+    def test_default_dim_reads_at_4_5_on_background_and_panel_for_any_accent(self):
+        self.start()
+        for accent in ("#000000", "#ffffff", "#ff0000", "#4fc3f7", "#808080"):
+            for mode in ("dark", "light"):
+                theme = self.module.build_theme(accent, mode)
+                self.assertGreaterEqual(ratio(theme["dim"], theme["background"]), 4.5, (accent, mode))
+                self.assertGreater(ratio(theme["muted"], theme["background"]), ratio(theme["dim"], theme["background"]) - 0.01)
+
+    def test_secondary_and_error_options_replace_the_derived_hues_and_still_read(self):
+        self.start()
+        theme = self.module.build_theme("#4fc3f7", "dark", colors={"secondary": "#00ff00", "error": "#0000ff"})
+        default = self.module.build_theme("#4fc3f7", "dark")
+        self.assertEqual(theme["secondary"], "#00ff00")
+        self.assertEqual(theme["path"], theme["secondary"])
+        self.assertNotEqual(theme["error"], default["error"])
+        self.assertNotEqual(theme["error"], "#0000ff")  # lightened until readable
+        self.assertEqual(theme["diff_removed"], theme["error"])
+        self.assertGreaterEqual(ratio(theme["error"], theme["panel"]), 4.5)
+        with self.assertRaisesRegex(ValueError, "unknown colour option"):
+            self.module.build_theme("#4fc3f7", colors={"glow": "#fff"})
+        with self.assertRaisesRegex(ValueError, "not a hex colour"):
+            self.module.build_theme("#4fc3f7", colors={"error": "red"})
+
+    def test_subcommands_with_the_wrong_arguments_print_the_usage(self):
+        self.start()
+        self.run_command("ocean #4fc3f7 dark")
+        for bad in ("list now", "delete", "export a b"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "usage"):
+                self.run_command(bad)
+        with self.assertRaisesRegex(ValueError, "no saved theme 'nope'.*ocean"):
+            self.run_command("export nope")
+
+    def test_an_exported_theme_is_a_standalone_extension_that_passes_the_gate(self):
+        self.start()
+        self.run_command("ocean #4fc3f7 dark --secondary #ff9e64")
+        self.run_command("export ocean")
+        exported = self.folder / "export" / "themes" / "ocean.py"
+        built = self.module.build_theme("#4fc3f7", "dark", colors={"secondary": "#ff9e64"})
+        copy = self.tmp / "themes" / "ocean.py"
+        copy.parent.mkdir()
+        copy.write_text(exported.read_text())
+        loaded, errors = load_one(self.tmp, copy)
+        self.assertEqual(errors, [])
+        self.assertEqual(loaded.themes["ocean"].colors, {k: v for k, v in built.items() if k != "dark"})
+        self.assertTrue(loaded.themes["ocean"].dark)
+        overridden, errors = load_one(self.tmp, copy, user_settings("themes/ocean", {"overrides": {"accent": "#010203"}}))
+        self.assertEqual((errors, overridden.themes["ocean"].colors["accent"]), ([], "#010203"))
+        spec = importlib.util.spec_from_file_location("check_items_under_test", ROOT / "scripts" / "check_items.py")
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        ((name, colors),) = gate.theme_palettes(exported.read_text())
+        self.assertEqual(name, "ocean")
+        self.assertEqual(gate.check_theme("ocean", colors), [])
+
+    def test_the_reload_report_of_a_build_is_shown(self):
+        self.start()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.registry.commands["theme_builder"].run(
+                "ocean #4fc3f7", self.ctx(reload=lambda: "Loaded 0\nFailed: other: boom")
+            )
+        self.assertIn("Failed: other: boom", out.getvalue())
 
 
 if __name__ == "__main__":

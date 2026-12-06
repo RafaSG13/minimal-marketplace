@@ -4,7 +4,9 @@ Nothing here talks to claude.ai or api.anthropic.com or needs a real Claude logi
 ``urlopen`` and the browser is a function that calls the local callback. How the real endpoint answers is NOT verified.
 """
 
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -15,6 +17,8 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest import mock
 
 from minimal.extensions import loader
@@ -194,6 +198,189 @@ class ClaudeTest(ItemTest):
         self.assertEqual(self.spec.default_model, "claude-sonnet-5-5")
         app = self.make_app(ITEM, [], settings={"default_model": "claude-opus-9"}, session_id="s2")
         self.assertEqual(app.registry.providers["claude"].default_model, "claude-opus-9")
+
+    def test_it_registers_a_provider_with_a_login_and_no_key(self):
+        self.assertEqual((self.spec.env_keys, self.spec.missing_credentials()), ((), None))
+        self.assertTrue(all(hook is not None for hook in (self.spec.login, self.spec.logout, self.spec.account)))
+        self.assertIsNone(self.spec.account())
+        with self.assertRaisesRegex(ValueError, "minimal --login claude"):
+            self.spec.create()
+
+    def test_login_round_trip_checks_the_state_sends_the_pkce_verifier_and_stores_a_private_login(self):
+        ext, seen = self.ext, {}
+
+        def open_browser(url):
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+            seen.update(query)
+            self.assertEqual(query["code"], "true")
+            self.assertEqual(query["code_challenge_method"], "S256")
+            callback = query["redirect_uri"]
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(f"{callback}?code=abc&state=wrong", timeout=5)
+            self.assertEqual(caught.exception.code, 400)
+            caught.exception.close()
+            with urllib.request.urlopen(f"{callback}?code=abc&state={query['state']}", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            return True
+
+        token_request = mock.Mock(
+            return_value={"access_token": "a", "refresh_token": "r", "expires_in": 3600, "account": {"email_address": "u@x"}}
+        )
+        with mock.patch.object(ext, "_token_request", token_request), contextlib.redirect_stdout(io.StringIO()):
+            creds = ext.login(open_browser=open_browser, timeout=5)
+
+        body = token_request.call_args.args[0]
+        self.assertEqual((body["grant_type"], body["code"], body["state"]), ("authorization_code", "abc", seen["state"]))
+        self.assertEqual(body["redirect_uri"], seen["redirect_uri"])
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(body["code_verifier"].encode()).digest()).rstrip(b"=")
+        self.assertEqual(challenge.decode(), seen["code_challenge"])
+        self.assertEqual((creds.email, ext.load(), self.spec.account()), ("u@x", creds, "u@x"))
+        stored = ext.auth_file()
+        self.assertEqual(stored.parent, self.data)
+        self.assertEqual(stat.S_IMODE(stored.stat().st_mode), 0o600)
+
+    def test_the_token_provider_refreshes_only_when_expired_and_logout_forgets_the_login(self):
+        ext = self.ext
+        provider = ext.TokenProvider()
+        self.stored(access="old", refresh="r", expires_in=3600)
+        token_request = mock.Mock(return_value={"access_token": "new", "expires_in": 3600})
+        with mock.patch.object(ext, "_token_request", token_request):
+            self.assertEqual(provider().token, "old")
+            token_request.assert_not_called()
+            self.stored(access="old", refresh="r", expires_in=-1)
+            self.assertEqual(provider().token, "new")
+        token_request.assert_called_once_with(
+            {"grant_type": "refresh_token", "client_id": ext.CLIENT_ID, "refresh_token": "r"},
+            {"anthropic-beta": "oauth-2025-04-20"},
+        )
+        self.assertEqual((ext.load().access, ext.load().refresh), ("new", "r"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.spec.logout()
+        self.assertIsNone(self.spec.account())
+        with self.assertRaisesRegex(RuntimeError, "Not logged in"):
+            provider()
+
+    def test_a_login_kept_by_an_older_minimal_moves_into_the_data_folder(self):
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy.write_text(json.dumps({"access": "a", "refresh": "r", "expires_at": 1, "email": "old@x"}))
+        self.assertEqual(self.spec.account(), "old@x")
+        self.assertFalse(self.legacy.exists())
+        self.assertTrue(self.ext.auth_file().is_file())
+
+    def test_the_provider_sends_the_claude_code_identity_first(self):
+        sent = {}
+
+        def stream(**kwargs):
+            sent.update(kwargs)
+            final = SimpleNamespace(content=[], stop_reason="end_turn", usage=None)
+            return nullcontext(SimpleNamespace(text_stream=iter(()), get_final_message=lambda: final))
+
+        provider = self.ext.ClaudeProvider(client=SimpleNamespace(messages=SimpleNamespace(stream=stream)))
+        provider.stream(model="m", system="s", messages=[], tools=[], on_text=None)
+        self.assertEqual(sent["system"], [{"type": "text", "text": self.ext.CLAUDE_CODE_IDENTITY}, {"type": "text", "text": "s"}])
+        self.assertEqual(provider.name, "claude")
+
+
+class ClaudeSubscriptionSettingsTest(ItemTest):
+    def setUp(self):
+        super().setUp()
+        self.ext = None
+
+    def app(self, settings=None, top=None, session_id="s"):
+        """The item loaded with ``settings`` (and the top-level settings ``top`` next to them)."""
+        if settings or top:
+            self.write_settings(claude_subscription=settings or {})
+            (self.tmp / "settings.json").write_text(
+                json.dumps({**(top or {}), "extensions": {"settings": {"claude_subscription": settings or {}}}})
+            )
+        app = self.make_app(ITEM, [], session_id=session_id)
+        self.ext = sys.modules[loader.module_name(ROOT / ITEM)]
+        return app
+
+    def provider(self, captured):
+        """A ``ClaudeProvider`` whose client records the request of ``stream`` in ``captured`` and replies with one text."""
+
+        def stream(**kwargs):
+            captured.update(kwargs)
+            final = SimpleNamespace(content=[], stop_reason="end_turn", usage=None)
+            return nullcontext(SimpleNamespace(text_stream=iter(()), get_final_message=lambda: final))
+
+        return self.ext.ClaudeProvider(client=SimpleNamespace(messages=SimpleNamespace(stream=stream)))
+
+    def test_the_spec_keeps_its_defaults_and_knows_the_context_window(self):
+        app = self.app()
+        spec = app.registry.providers["claude"]
+        self.assertEqual((spec.default_model, dict(spec.context_windows)), ("claude-sonnet-5-5", {"claude-": 200_000}))
+        app.provider_name, app.model = "claude", spec.default_model
+        self.assertEqual(app.context.context_window, 200_000)  # the built-in table only knows `anthropic`
+
+    def test_settings_change_the_default_model_and_the_windows(self):
+        app = self.app({"default_model": "claude-opus-9", "context_windows": {"claude-": 200_000, "claude-opus": 1_000_000}})
+        spec = app.registry.providers["claude"]
+        self.assertEqual(spec.default_model, "claude-opus-9")
+        app.provider_name, app.model = "claude", "claude-opus-9"
+        self.assertEqual(app.context.context_window, 1_000_000)
+        app.model = "claude-haiku"
+        self.assertEqual(app.context.context_window, 200_000)
+
+    def test_the_context_window_setting_still_wins(self):
+        app = self.app(top={"context_window": 1234})
+        app.provider_name, app.model = "claude", "claude-sonnet-5-5"
+        self.assertEqual(app.context.context_window, 1234)
+
+    def test_bad_settings_are_reported_with_the_fix(self):
+        for settings, problem in (
+            ({"default_model": " "}, "default_model must not be empty; remove it to use claude-sonnet-5-5"),
+            ({"context_windows": {"claude-": 0}}, "context_windows['claude-'] must be a positive whole number of tokens"),
+            ({"context_windows": {"claude-": "big"}}, "context_windows['claude-'] must be a positive whole number"),
+            ({"context_windows": []}, "extensions.settings.claude_subscription.context_windows"),
+        ):
+            with self.subTest(settings=settings):
+                registry, errors = self.load(ITEM, **settings)
+                self.assertTrue(any(problem in e for e in errors), errors)
+                if "extensions.settings" not in problem:  # a wrong type keeps the default; a bad value is not registered
+                    self.assertNotIn("claude", registry.providers)
+
+    def test_reasoning_effort_turns_on_thinking_and_the_signed_thinking_goes_back(self):
+        self.app()
+        sent = {}
+        provider = self.provider(sent)
+        history = [
+            {"role": "user", "content": "q"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "hmm", "signature": "sig"},
+                    {"type": "thinking", "thinking": "other provider's", "signature": ""},
+                    {"type": "text", "text": "a"},
+                ],
+            },
+            {"role": "user", "content": "again"},
+        ]
+        provider.stream(model="m", system="s", messages=history, tools=[], on_text=None, options={"reasoning_effort": "high"})
+        self.assertEqual(sent["thinking"], {"type": "enabled", "budget_tokens": 16000})
+        self.assertEqual(sent["system"][0], {"type": "text", "text": self.ext.CLAUDE_CODE_IDENTITY})
+        self.assertEqual([b["type"] for b in sent["messages"][1]["content"]], ["thinking", "text"])  # only the signed block goes back
+        sent.clear()
+        provider.stream(model="m", system="s", messages=history, tools=[], on_text=None)
+        self.assertNotIn("thinking", sent)
+        self.assertEqual([b["type"] for b in sent["messages"][1]["content"]], ["text"])
+
+    def test_pictures_in_messages_and_tool_results_are_sent_as_the_api_wants(self):
+        from minimal.api import image_block
+
+        self.app()
+        sent = {}
+        provider = self.provider(sent)
+        picture = image_block(b"\x89PNG\r\n\x1a\n", "image/png")
+        history = [
+            {"role": "user", "content": [{"type": "text", "text": "look"}, picture]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "read", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [picture]}]},
+        ]
+        provider.stream(model="m", system="s", messages=history, tools=[], on_text=None)
+        self.assertEqual(sent["messages"][0]["content"][1], picture)
+        self.assertEqual(sent["messages"][2]["content"][0]["content"], [picture])
 
 
 if __name__ == "__main__":

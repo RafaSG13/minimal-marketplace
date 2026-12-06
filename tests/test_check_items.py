@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
 from support import ROOT
+
+ENV = {k: v for k, v in os.environ.items() if k != "GITHUB_BASE_REF"}
+"""The gate diffs against the base branch when GITHUB_BASE_REF is set (CI on a pull request); these tests run it on
+throwaway checkouts that are not git repositories."""
 
 
 def load_module(path):
@@ -43,7 +48,7 @@ class CheckItemsGateTest(unittest.TestCase):
         self.module = load_module(self.script)
 
     def test_the_marketplace_passes(self):
-        done = subprocess.run([sys.executable, str(self.script)], capture_output=True, text=True)
+        done = subprocess.run([sys.executable, str(self.script)], capture_output=True, text=True, env=ENV)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(done.stdout.startswith("ok:"))
 
@@ -91,7 +96,7 @@ class CheckItemsGateTest(unittest.TestCase):
                 'def register(minimal):\n    minimal.register_theme("bad", dark=True, background="#000000", foreground="#ffffff", '
                 'accent="#ffffff", dim="#333333")\n'
             )
-            done = subprocess.run([sys.executable, str(root / "scripts" / "check_items.py")], capture_output=True, text=True)
+            done = subprocess.run([sys.executable, str(root / "scripts" / "check_items.py")], capture_output=True, text=True, env=ENV)
         self.assertEqual(done.returncode, 1)
         self.assertIn("themes/bad.py [bad]: dim #333333 on background #000000", done.stdout)
 
@@ -151,7 +156,7 @@ class GateRulesTest(unittest.TestCase):
         self.write("README.md", (README if text is None else text).format(tags=tags))
 
     def gate(self):
-        done = subprocess.run([sys.executable, str(self.root / "scripts" / "check_items.py")], capture_output=True, text=True)
+        done = subprocess.run([sys.executable, str(self.root / "scripts" / "check_items.py")], capture_output=True, text=True, env=ENV)
         return done.returncode, done.stdout
 
     def test_a_live_item_and_a_tombstone_with_their_rows_pass(self):

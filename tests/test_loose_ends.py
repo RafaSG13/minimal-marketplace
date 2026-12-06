@@ -104,6 +104,32 @@ class LooseEndsTest(ItemTest):
         registry = self.loaded(enabled=False)
         self.assertEqual((registry.tools.get("note"), registry.panels), (None, {}))
 
+    def test_defaults_keep_the_prompt_note_and_clip_the_row_to_32_columns(self):
+        app = self.make_app(ITEM, [])
+        registry = app.registry
+        self.note(registry, kind="noticed", text="x" * 100)
+        self.assertEqual(self.panel(registry).splitlines(), ["LOOSE ENDS (1)", "! " + "x" * 30])
+        self.assertIn("Whenever you tell the user", app.system_prompt())
+
+    def test_a_good_glyph_applies_next_to_a_bad_one_that_keeps_its_default(self):
+        app = self.make_app(ITEM, [], settings={"glyphs": {"urgent": "U", "noticed": "", "followup": "F"}})
+        self.assertEqual(len(app.extension_problems), 2, app.extension_problems)
+        self.assertTrue(any("unverified, noticed, followup" in w for w in app.extension_problems))
+        self.note(app.registry, kind="noticed", text="x")
+        self.note(app.registry, kind="followup", text="y")
+        self.assertEqual(self.panel(app.registry).splitlines()[1:], ["F y", "! x"])
+
+    def test_texts_are_settings(self):
+        app = self.make_app(ITEM, [], settings={"prompt_note": "", "tool_description": "my note tool", "dialog_title": "Backlog"})
+        self.assertNotIn("Whenever you tell the user", app.system_prompt())
+        self.assertEqual(app.registry.tools["note"].description, "my note tool")
+        self.note(app.registry, kind="noticed", text="thing")
+        titles = []
+        ui = SimpleNamespace(choose_many=lambda title, options: titles.append(title) or [])
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.registry.commands["ends"].run("", self.ctx(cwd=self.work, ui=ui))
+        self.assertEqual(titles, ["Backlog"])
+
 
 if __name__ == "__main__":
     unittest.main()

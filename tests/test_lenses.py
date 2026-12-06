@@ -11,7 +11,10 @@ import stat
 import sys
 import unittest
 
-from support import ROOT, ItemTest
+from minimal.api import result_text
+from minimal.extensions import loader
+
+from support import ROOT, ItemTest, text_reply, tool_reply
 
 ITEM = "extensions/lenses.py"
 SAVED = "[full output: .minimal/outputs/{n:04d}.txt, {lines} lines; read it with offset and limit]"
@@ -236,6 +239,142 @@ class LensesTest(ItemTest):
         before = sorted(p.name for p in self.tmp.iterdir())
         self.load_lenses()
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), before)
+
+    # --- the same through a real app, and more settings --------------------------------------------------------
+
+    def test_defaults_compress_bash_output_as_before_through_a_real_app(self):
+        app = self.make_app(ITEM, [tool_reply("bash", {"command": "yes line | head -n 1000"}), text_reply("ok")], cwd=self.work)
+        self.run_turn(app, "go")
+        result = [b for m in app.messages if m["role"] == "user" and isinstance(m["content"], list) for b in m["content"]][-1]
+        out = result_text(result["content"])
+        self.assertIn("[previous line repeated 999 more times]", out)
+        self.assertIn("[full output: .minimal/outputs/0001.txt, 1002 lines; read it with offset and limit]", out)
+        self.assertEqual((self.work / ".minimal" / "outputs" / "0001.txt").read_text().count("line\n"), 1000)
+        self.assertIn("Output lenses: bash output over 2000 characters is compressed", app.context.system_prompt())
+
+    def test_the_defaults_table(self):
+        self.load_lenses()
+        ext = sys.modules[loader.module_name(ROOT / ITEM)]
+        d = ext.DEFAULTS
+        self.assertEqual(
+            (d["enabled"], d["key"], d["min_chars"], d["head"], d["tail"], d["python_tests"], d["repeat_min"], d["rules"], d["output_dir"]),
+            (True, "", 2000, 6000, 12000, True, 3, [], ".minimal/outputs"),
+        )
+        self.assertEqual(d["passing"], list(ext.PASSING))
+
+    def test_repeat_min_changes_when_lines_collapse_and_zero_never_does(self):
+        out = self.bash_result(self.load_lenses(repeat_min=1000, min_chars=10), "yes line", "line\n" * 999)
+        self.assertNotIn("repeated", out)
+        out = self.bash_result(self.load_lenses(repeat_min=0, min_chars=10), "yes line", "line\n" * 5000)
+        self.assertNotIn("repeated", out)
+
+    def test_a_repeat_min_of_one_falls_back_to_the_default(self):
+        registry, _ = self.load(ITEM, repeat_min=1, min_chars=10)
+        self.assertIn("[previous line repeated", self.bash_result(registry, "yes line", "line\n" * 100))
+
+    def test_the_passing_patterns_of_the_python_tests_lens_can_be_replaced(self):
+        registry = self.load_lenses(min_chars=100, passing=[r"test_1\d* .*"])
+        raw = "".join(f"test_{n} (m.T.test_{n}) ... ok\n" for n in range(1, 301))
+        out = self.bash_result(registry, "python -m unittest -v", raw)
+        self.assertIn("[lens python-tests: 111 passing lines hidden]", out)
+        self.assertIn("test_2 (m.T.test_2) ... ok", out)
+
+    def test_your_own_rules_are_listed_before_the_built_in_ones(self):
+        rule = {"name": "nums", "command": r"^seq\b", "drop": [r"\d{1,2}"], "tail": 3}
+        registry = self.load_lenses(rules=[rule])
+        listing = self.command(registry, "")
+        self.assertIn(r"nums  ^seq\b  (settings)", listing)
+        self.assertLess(listing.index("nums"), listing.index("python-tests"))
+
+    def test_a_rule_keeps_the_exit_line_and_a_head(self):
+        rule = {"name": "x", "command": "exit_after", "head": 2, "tail": 1}
+        registry = self.load_lenses(rules=[rule], min_chars=100)
+        raw = "".join(f"{n}\n" for n in range(1, 301)) + "done\n[exit 127]"
+        lines = self.bash_result(registry, "exit_after_command_not_found", raw).splitlines()
+        self.assertEqual(lines[:2], ["1", "2"])
+        self.assertTrue(any(line.startswith("[lens x:") for line in lines))
+        self.assertIn("[exit 127]", lines)
+
+    def test_the_messages_are_settings(self):
+        messages = {
+            "repeated": "<<{count} more>>",
+            "saved": "<<saved {path} ({lines})>>",
+            "prompt": "Lenses are on, over {min_chars} chars, in {dir}.",
+        }
+        registry = self.load_lenses(messages=messages)
+        out = self.bash_result(registry, "yes line", "line\n" * 1000)
+        self.assertIn("<<999 more>>", out)
+        self.assertIn("<<saved .minimal/outputs/0001.txt (1000)>>", out)
+        (section,) = [e for e in registry.prompt_edits if e.name == "lenses"]
+        self.assertEqual(section.text(self.ctx()), "Lenses are on, over 2000 chars, in .minimal/outputs.")
+
+    def test_an_empty_prompt_message_leaves_the_system_prompt_alone(self):
+        registry = self.load_lenses(messages={"prompt": ""})
+        (section,) = [e for e in registry.prompt_edits if e.name == "lenses"]
+        self.assertIsNone(section.text(self.ctx()))
+
+    def test_an_output_dir_with_a_trailing_slash_is_listed_and_cleared_without_it(self):
+        registry = self.load_lenses(output_dir="scratch/out/", min_chars=10, head=5, tail=5)
+        out = self.bash_result(registry, "echo", "0123456789abcdef\n")
+        self.assertIn("scratch/out/0001.txt", out)
+        self.assertIn("1 saved output(s) in scratch/out", self.command(registry, ""))
+        self.assertIn("Removed 1 saved output(s).", self.command(registry, "clear"))
+
+    def test_off_writes_nothing_into_the_project(self):
+        registry = self.load_lenses(min_chars=10)
+        self.command(registry, "off")
+        self.bash_result(registry, "echo", "0123456789abcdef\n" * 5)
+        self.assertFalse((self.work / ".minimal").exists())
+
+    def test_the_key_turns_the_lenses_on_and_off(self):
+        registry = self.load_lenses(key="f7", min_chars=10, head=5, tail=5)
+        binding = registry.keybindings["f7"]
+        self.assertEqual((binding.name, binding.ext), ("toggle", "lenses"))
+        notes = []
+        ctx = self.ctx(cwd=self.work, notify=lambda text, *a, **k: notes.append(text))
+        raw = "0123456789abcdef\n"
+        binding.run(ctx)
+        self.assertEqual(notes, ["Output lenses are off."])
+        self.assertEqual(self.bash_result(registry, "echo", raw), raw)
+        binding.run(ctx)
+        self.assertEqual(notes[-1], "Output lenses are on.")
+        self.assertNotEqual(self.bash_result(registry, "echo", raw), raw)
+        self.assertEqual(self.load(ITEM, key="")[0].keybindings, {})  # no key by default
+
+    def test_keys_the_ui_needs_are_warnings_with_the_fix_and_bind_nothing(self):
+        for key in ("ctrl+c", "a"):
+            with self.subTest(key=key):
+                registry, errors = self.load(ITEM, key=key)
+                self.assertEqual(errors, [])
+                (problem,) = registry.problems
+                self.assertIn("extensions.settings.lenses.key", problem)
+                self.assertIn('set it to "" for no key', problem)
+                self.assertEqual(registry.keybindings, {})
+                self.assertIn("lenses", registry.commands)
+
+    def test_inconsistent_settings_are_warnings_with_the_fix_and_the_lenses_load(self):
+        for settings, problem in (
+            ({"repeat_min": 1}, "repeat_min must be 0 (never) or 2 or more"),
+            ({"passing": ["("]}, "passing[0] '(' is not a valid regular expression"),
+            ({"passing": [3]}, "passing[0] must be a string"),
+            ({"output_dir": "../out"}, "output_dir must be a folder inside the project"),
+            ({"output_dir": "/tmp/out"}, "output_dir must be a folder inside the project"),
+            ({"messages": {"nope": "x"}}, "messages: unknown key 'nope' (known: hidden, repeated"),
+            ({"messages": {"saved": "{bogus}"}}, "messages.saved is not a valid template"),
+            ({"messages": {"hidden": ""}}, "messages.hidden must be a non-empty string"),
+            ({"rules": ["make"]}, "rules[0] must be an object"),
+            ({"rules": [{"name": "x", "command": "make"}]}, "rules[0] (x) does nothing; give it drop, head or tail"),
+            ({"rules": [{"name": "x", "command": "(", "tail": 3}]}, "rules[0].command '(' is not a valid regular expression"),
+            ({"rules": [{"name": "x", "command": "m", "tail": -1}]}, "rules[0].tail must be a whole number of lines"),
+            ({"rules": [{"name": "x", "command": "m", "tail": 3, "keep": 1}]}, "rules[0]: unknown key 'keep'"),
+            ({"rules": [{"command": "m", "tail": 3}]}, "rules[0].name must be a non-empty string"),
+        ):
+            with self.subTest(settings=settings):
+                registry, errors = self.load(ITEM, **settings)
+                self.assertEqual(errors, [])
+                self.assertTrue(any(problem in w and w.startswith("lenses: ") for w in registry.problems), registry.problems)
+                self.assertIn("(ignored: the default applies)", registry.problems[0])
+                self.assertIn("lenses", registry.commands)
 
     def test_metadata(self):
         source = (ROOT / ITEM).read_text()

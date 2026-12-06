@@ -222,6 +222,70 @@ class RetryTest(ItemTest):
         self.assertIsNone(notes[-1])
         self.assertEqual(app.provider.attempts, 2)
 
+    # --- defaults and settings, through the loop ---------------------------------------------------------------
+
+    def test_the_defaults_are_what_the_item_always_did(self):
+        module = load_module()
+        d = module.DEFAULTS
+        self.assertEqual(
+            (d["max_attempts"], d["base_delay"], d["factor"], d["max_delay"], d["respect_retry_after"], d["fallback"]),
+            (5, 2.0, 2.0, 60.0, True, ""),
+        )
+        self.assertEqual(set(d["statuses"]), {408, 409, 425, 429, 500, 502, 503, 504, 529})
+        self.assertEqual(set(d["network_errors"]), module.NETWORK_ERRORS)
+        self.assertEqual((d["match"], d["notify"], d["progress"]), (["overloaded"], True, False))
+        self.assertEqual(module.verdict(HTTPError(429), 3, "anthropic", d), {"retry_after": 8.0})
+
+    def test_the_default_toast_is_shown_and_no_countdown_is_drawn(self):
+        frontend = mock.Mock()
+        frontend.theme_name.return_value = None
+        app = self.make_app(ITEM, [], settings={"base_delay": 0}, frontend=frontend)
+        app.provider = FailingProvider([HTTPError(429)], [text_reply("ok")])
+        self.run_turn(app, "q")
+        frontend.notify.assert_called_once_with("retry: HTTPError (1/5), again in 0s", "warning")
+        frontend.progress.assert_not_called()
+
+    def test_notify_false_retries_without_a_toast(self):
+        frontend = mock.Mock()
+        frontend.theme_name.return_value = None
+        app = self.make_app(ITEM, [], settings={"base_delay": 0, "notify": False}, frontend=frontend)
+        app.provider = FailingProvider([HTTPError(429)], [text_reply("ok")])
+        self.run_turn(app, "q")
+        frontend.notify.assert_not_called()
+        self.assertEqual(app.provider.attempts, 2)
+
+    def test_a_status_added_to_the_list_is_retried_in_the_loop(self):
+        app = self.make_app(ITEM, [], settings={"base_delay": 0, "statuses": [418], "max_attempts": 3})
+        app.provider = FailingProvider([HTTPError(418)], [text_reply("ok")])
+        self.run_turn(app, "q")
+        self.assertEqual(app.provider.attempts, 2)
+        self.assertEqual(app.messages[-1]["content"][0]["text"], "ok")
+
+    def test_factor_scales_the_backoff(self):
+        registry = self.load_retry(factor=3.0, max_delay=100.0)
+        delays = [self.decide(registry, HTTPError(429), attempt=n)[0]["retry_after"] for n in (1, 2, 3)]
+        self.assertEqual(delays, [2.0, 6.0, 18.0])
+
+    def test_inconsistent_settings_are_warnings_and_the_key_is_back_to_its_default(self):
+        for settings, problem in (
+            ({"statuses": [99]}, "statuses has 99, which is not an HTTP status (100-599)"),
+            ({"statuses": ["429"]}, "statuses must be a list of whole numbers"),
+            ({"network_errors": [1]}, "network_errors must be a list of strings"),
+            ({"match": [None]}, "match must be a list of strings"),
+            ({"fallback": "openai/"}, 'fallback \'openai/\' must be "provider" or "provider/model"'),
+            ({"fallback": " openai"}, 'must be "provider" or "provider/model"'),
+            ({"retry_message": "{nope}"}, "retry_message is not a valid template"),
+            ({"fallback_message": "{error}"}, "fallback_message is not a valid template"),
+        ):
+            with self.subTest(settings=settings):
+                registry, errors = self.load(ITEM, **settings)
+                self.assertEqual(errors, [])
+                (warning,) = registry.problems
+                self.assertTrue(warning.startswith("retry: extensions.settings.retry."), warning)
+                self.assertIn(problem, warning)
+                self.assertIn("the default is used until you fix it", warning)
+                self.assertTrue(self.decide(registry, HTTPError(503)))  # the item still retries with the default
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -77,6 +77,20 @@ class AskUserTest(ItemTest):
         with self.assertRaisesRegex(ValueError, "^The user gave no answer"):
             self.tool.run({"question": "q"}, self.ctx)
 
+    def test_by_default_the_menu_holds_at_most_nine_options_and_the_schema_says_so(self):
+        self.use()
+        self.assertIn("at most 9", self.tool.input_schema["properties"]["options"]["description"])
+        self.reply = "0"
+        self.tool.run({"question": "q", "options": [str(i) for i in range(12)]}, self.ctx)
+        self.assertEqual(len(self.calls[0][2]), 9)
+
+    def test_bad_values_are_load_errors_naming_the_setting(self):
+        for settings, needle in (({"max_options": 0}, "ask_user.max_options"), ({"no_answer": 3}, "ask_user.no_answer")):
+            with self.subTest(settings):
+                _, errors = self.load(ITEM, **settings)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(needle, errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

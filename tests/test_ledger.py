@@ -234,6 +234,10 @@ class LedgerTest(ItemTest):
         self.assertNotIn("prune", registry.commands)
         self.assertNotIn("ledger", registry.panels)
 
+    def test_the_default_panel_is_a_collapsible_context_section_of_the_sidebar(self):
+        panel = self.load_ledger().panels["ledger"]
+        self.assertEqual((panel.title, panel.collapsible, panel.area), ("CONTEXT", True, "sidebar"))
+
     def test_area_title_and_order_reach_the_panel(self):
         registry = self.load_ledger(area="footer", title="CTX", order=3)
         panel = registry.panels["ledger"]

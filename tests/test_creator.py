@@ -1,10 +1,12 @@
 """creator: the tools' confirm/read_only flags, the name rule, where files may be written, the lint vocabulary and the
 environment ``ext_check`` hands to the process that loads an item.
 
-The skeletons, ``ext_list``, ``ext_catalogue_row`` and the lint's api/schema rules are covered by minimal's
-``tests/test_bundled_creator.py``.
+The skeletons, ``ext_list``, ``ext_catalogue_row``, ``/create`` and the lint's api/schema rules are covered here too.
 """
 
+from __future__ import annotations
+
+import json
 import os
 import subprocess
 import sys
@@ -12,12 +14,13 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from minimal.extensions import loader
+from minimal.extensions import loader, marketplace
 
 from support import ROOT, ItemTest
 
 ITEM = "extensions/creator.py"
 KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
+README_ROW_TOOL = "| `tools/{name}` | `tools/{name}.py` | "
 BAD_NAME = "invalid name {!r}: use lowercase letters, digits and _, not starting with _"
 
 
@@ -160,6 +163,212 @@ class CreatorTest(ItemTest):
         )
         report = self.call("ext_check", path="gh_item.py")
         self.assertNotIn("LINT", report)
+
+    def write(self, name, source):
+        path = self.project / name
+        path.write_text(source)
+        return path
+
+    def test_ext_new_writes_a_valid_skeleton_of_each_kind_and_never_overwrites(self):
+        expected = {
+            "extension": self.global_root / "demo.py",
+            "tool": self.global_root / "tools" / "demo.py",
+            "widget": self.global_root / "widgets" / "demo.py",
+            "theme": self.global_root / "themes" / "demo.py",
+        }
+        for kind, path in expected.items():
+            self.assertIn(str(path), self.call("ext_new", name="demo", kind=kind))
+            lines, ok = marketplace.check([path])
+            self.assertTrue(ok, lines)
+            self.assertIn('"demo', path.read_text())  # the name replaced __NAME__
+            self.assertNotIn("__NAME__", path.read_text())
+            with self.assertRaisesRegex(ValueError, "exists; edit it instead"):
+                self.call("ext_new", name="demo", kind=kind)
+
+    def test_ext_template_returns_the_skeleton_without_touching_disk(self):
+        source = self.call("ext_template", kind="tool")
+        self.assertIn("__NAME__", source)
+        self.assertIn("register_tool", source)
+        self.assertFalse(self.global_root.exists())
+        with self.assertRaisesRegex(ValueError, "unknown kind"):
+            self.call("ext_template", kind="bogus")
+
+    def test_ext_check_passes_a_valid_file_and_raises_with_the_reason_for_a_broken_one(self):
+        self.call("ext_new", name="good", kind="theme")
+        self.assertIn("ok", self.call("ext_check", path=str(self.global_root / "themes" / "good.py")))
+        self.write("broken.py", '"""Broken."""\n\n__version__ = "1.0"\n\n\ndef register(minimal):\n    pass\n')
+        with self.assertRaisesRegex(RuntimeError, "__api__"):
+            self.call("ext_check", path="broken.py")  # relative paths are the project's
+
+    def test_ext_api_is_the_api_source_with_its_version(self):
+        out = self.call("ext_api")
+        self.assertTrue(out.startswith("# minimal extension API 2."), out[:40])
+        self.assertIn("API_VERSION", out)
+
+    def test_ext_api_starts_with_the_version_then_the_conventions_then_the_source(self):
+        out = self.call("ext_api")
+        head, _, rest = out.partition("\n")
+        self.assertRegex(head, r"^# minimal extension API 2\.\d+$")
+        self.assertIn("declare_settings(DEFAULTS, SCHEMA)", rest)
+        self.assertIn("register_css", rest)
+        self.assertIn("read_only=True", rest)
+        self.assertLess(rest.index("declare_settings"), rest.index("API_VERSION"))
+
+    def test_ext_list_shows_created_items_of_both_scopes_and_skips_private_names(self):
+        self.assertEqual(self.call("ext_list"), "No extensions found.")
+        self.call("ext_new", name="demo", kind="extension")
+        self.call("ext_new", name="shiny", kind="theme", scope="project")
+        (self.global_root / "_helper.py").write_text('"""Private."""\n')
+        lines = self.call("ext_list").splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[0].startswith("global extensions/demo 1.0 — demo: one line saying what it does."), lines)
+        self.assertTrue(lines[1].startswith("project themes/shiny 1.0 — shiny: a dark theme"), lines)
+        self.assertEqual(self.call("ext_list", scope="global").count("\n"), 0)
+        self.assertTrue(self.call("ext_list", scope="project").startswith("project themes/shiny"))
+
+    def test_ext_bump_raises_the_version_and_refuses_a_file_without_one(self):
+        self.call("ext_new", name="demo", kind="tool")
+        path = self.global_root / "tools" / "demo.py"
+        self.assertEqual(self.call("ext_bump", path=str(path)), "1.0 -> 1.1")
+        self.assertIn('__version__ = "1.1"', path.read_text())
+        self.assertEqual(self.call("ext_bump", path=str(path), part="major"), "1.1 -> 2.0")
+        self.assertEqual(self.call("ext_bump", path=str(path)), "2.0 -> 2.1")
+        bare = self.write("bare.py", '"""No version."""\n')
+        with self.assertRaisesRegex(ValueError, "__version__"):
+            self.call("ext_bump", path=str(bare))
+
+    def test_ext_bump_edits_a_packages_init(self):
+        package = self.global_root / "pkg"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text('"""A package."""\n__version__ = "3.9"\n')
+        self.assertEqual(self.call("ext_bump", path=str(package)), "3.9 -> 3.10")
+
+    def test_ext_remove_deletes_a_project_package_and_a_global_file_and_nothing_else(self):
+        self.call("ext_new", name="demo", kind="tool")
+        package = self.project_root / "pkg"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text('"""A package."""\n')
+        self.assertIn("Removed", self.call("ext_remove", path=str(self.global_root / "tools" / "demo.py")))
+        self.assertFalse((self.global_root / "tools" / "demo.py").exists())
+        self.assertIn("Removed", self.call("ext_remove", path=".minimal/extensions/pkg"))
+        self.assertFalse(package.exists())
+        self.assertTrue(self.global_root.exists())
+
+    def test_ext_catalogue_row_names_the_id_the_path_and_the_description(self):
+        self.call("ext_new", name="demo", kind="tool")
+        row = self.call("ext_catalogue_row", path=str(self.global_root / "tools" / "demo.py"))
+        self.assertTrue(row.startswith(README_ROW_TOOL.format(name="demo")), row)
+        self.assertTrue(row.endswith("one line saying what the model gets from it. |"), row)
+        self.call("ext_new", name="plain", kind="extension")
+        row = self.call("ext_catalogue_row", path=str(self.global_root / "plain.py"))
+        self.assertTrue(row.startswith("| `plain` | `extensions/plain.py` | "), row)
+        package = self.project / "pkg"
+        package.mkdir()
+        (package / "__init__.py").write_text('"""A package."""\n')
+        self.assertEqual(self.call("ext_catalogue_row", path="pkg"), "| `pkg` | `extensions/pkg/` | A package. |")
+
+    def test_create_command_queues_a_message_and_rejects_a_bad_kind(self):
+        queued = []
+        context = self.app.context
+        with mock.patch.object(type(context), "queue_user_message", lambda self, text: queued.append(text)):
+            self.app.registry.commands["create"].run("tool word_count counts words", context)
+            self.app.registry.commands["create"].run("theme sunset", context)
+        self.assertEqual(
+            queued,
+            [
+                "Create a minimal tool named word_count: counts words. Follow the creator workflow.",
+                "Create a minimal theme named sunset: ask me what it should do. Follow the creator workflow.",
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "unknown kind"):
+            self.app.registry.commands["create"].run("bogus x", context)
+        with self.assertRaisesRegex(ValueError, "usage: /create"):
+            self.app.registry.commands["create"].run("tool", context)
+
+    def test_skeletons_teach_settings_and_pass_the_lint_without_a_note(self):
+        for kind in ("extension", "tool", "widget"):
+            with self.subTest(kind):
+                source = self.call("ext_template", kind=kind)
+                self.assertIn("declare_settings(DEFAULTS, SCHEMA)", source)
+                self.assertIn("__tags__", source)
+        self.assertIn("read_only=True", self.call("ext_template", kind="tool"))
+        widget = self.call("ext_template", kind="widget")
+        self.assertIn("collapsible=True", widget)
+        self.assertIn("order=settings", widget)
+        self.assertIn("title=settings", widget)
+        self.assertIn("register_keybinding", self.call("ext_template", kind="extension"))
+        self.assertIn('__tags__ = ["theme"]', self.call("ext_template", kind="theme"))
+        for kind, folder in {"extension": "", "tool": "tools/", "widget": "widgets/", "theme": "themes/"}.items():
+            self.call("ext_new", name="demo", kind=kind)
+            report = self.call("ext_check", path=str(self.global_root / f"{folder}demo.py"))
+            self.assertEqual([x for x in report.splitlines() if x.startswith(("note", "LINT"))], [], report)
+
+    def test_the_skeleton_settings_are_listed_validated_and_change_the_behaviour(self):
+        self.call("ext_new", name="demo", kind="tool")
+        tool_file = self.global_root / "tools" / "demo.py"
+        app = self.make_app(str(tool_file), [], cwd=self.project, session_id="s2")
+        tool = app.registry.tools["demo"]
+        self.assertTrue(tool.read_only)
+        self.assertEqual(tool.run({"text": "abc"}, app.context), "ABC")
+        with self.assertRaisesRegex(ValueError, "over 2000 characters .setting max_chars"):
+            tool.run({"text": "x" * 2001}, app.context)
+
+    def test_ext_check_fails_on_unknown_tags_and_on_an_api_older_than_the_features_used(self):
+        self.write(
+            "tagged.py",
+            '"""Tagged."""\n__version__ = "1.0"\n__api__ = "2"\n__tags__ = ["gadgets"]\n\n\n'
+            "def register(minimal):\n    pass\n",
+        )
+        with self.assertRaisesRegex(RuntimeError, "LINT __tags__ must be a list of marketplace tags .git ui safety"):
+            self.call("ext_check", path="tagged.py")
+        self.write(
+            "old.py",
+            '"""Old."""\n__version__ = "1.0"\n__api__ = "2"\n__tags__ = ["ui"]\n\n\n'
+            "def register(minimal):\n"
+            '    minimal.register_panel("p", lambda ctx: "x", title="P")\n',
+        )
+        with self.assertRaisesRegex(RuntimeError, r'LINT __api__ is "2" but .*register_panel\(title\).*__api__ = "2.3"'):
+            self.call("ext_check", path="old.py")
+
+    def test_ext_check_adds_notes_for_missing_metadata_and_unschemed_settings(self):
+        self.write(
+            "plain.py",
+            '"""Plain."""\n__version__ = "1.0"\n__api__ = "2.3"\n\n\n'
+            "def register(minimal):\n"
+            '    minimal.declare_settings({"a": 1})\n'
+            '    minimal.register_tool(name="t", run=lambda i, c: "x")\n'
+            '    minimal.register_panel("p", lambda ctx: "x")\n',
+        )
+        report = self.call("ext_check", path="plain.py")
+        for needle in (
+            "note add __tags__",
+            "note declare_settings has no schema",
+            "note a tool says neither read_only=True",
+            "note register_panel has no title=",
+        ):
+            self.assertIn(needle, report)
+
+    def test_lint_setting_turns_the_extra_checks_off(self):
+        app = self.make_app(ITEM, [], cwd=self.project, settings={"lint": False}, session_id="s2")
+        self.write("old.py", '"""Old."""\n__version__ = "1.0"\n__api__ = "2"\n__tags__ = ["nope"]\n\n\ndef register(minimal):\n    pass\n')
+        report = app.registry.tools["ext_check"].run({"path": "old.py"}, app.context)
+        self.assertNotIn("LINT", report)
+
+    def test_check_timeout_and_prompt_are_settings(self):
+        app = self.make_app(ITEM, [], cwd=self.project, settings={"check_timeout": 7, "prompt": ""}, session_id="s2")
+        self.assertNotIn("ext_search first", app.context.system_prompt())
+        self.assertIn("ext_search first", self.app.context.system_prompt())
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("x", 7)) as run:
+            with self.assertRaisesRegex(RuntimeError, "timed out after 7s; raise the check_timeout setting"):
+                app.registry.tools["ext_check"].run({"path": "."}, app.context)
+        self.assertEqual(run.call_args.kwargs["timeout"], 7)
+
+    def test_bad_settings_are_load_errors_with_the_name(self):
+        for settings in ({"default_scope": "everywhere"}, {"check_timeout": 0}, {"lint": "yes"}):
+            with self.subTest(settings):
+                _, errors = self.load(ITEM, **settings)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"creator.{next(iter(settings))}", errors[0])
 
 
 if __name__ == "__main__":

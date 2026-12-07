@@ -1,0 +1,14 @@
+tests/test_check_items.py
+  h_e81853c41416fb 6,14-17,51,99,159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "5673107a363864c5b3ee7f84431b095c51afc413",
+  "prompts": {},
+  "humans": {
+    "h_e81853c41416fb": {
+      "author": "RafaSG13 <rafasrrg13@gmail.com>"
+    }
+  }
+}

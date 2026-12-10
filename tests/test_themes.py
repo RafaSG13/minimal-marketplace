@@ -69,11 +69,8 @@ FAMILIES = {
     "github": ("github_dark", "github_light"),
     "classic": ("dark", "light"),
 }
-TOMBSTONES = ("catppuccin_latte", "rose_pine_dawn", "solarized_dark", "solarized_light", "github_dark", "github_light", "dark", "light")
 LIGHT = {"catppuccin_latte", "github_light", "light", "rose_pine_dawn", "solarized_light"}
-THEME_FILES = sorted(
-    p for p in (ROOT / "themes").glob("*.py") if p.stem != "accessible_themes" and p.stem not in TOMBSTONES
-)
+THEME_FILES = sorted(p for p in (ROOT / "themes").glob("*.py") if p.stem != "accessible_themes")
 
 
 OLD_PALETTES = {  # the colours of the retired one-theme items, to keep saved themes looking the same
@@ -197,16 +194,6 @@ class BundledThemesTest(ItemTest):
                     theme = registry.themes[name]
                     self.assertEqual(theme.dark, old.pop("dark"))
                     self.assertEqual(theme.colors, old)
-
-    def test_the_absorbed_items_are_tombstones_that_register_nothing(self):
-        for stem in TOMBSTONES:
-            with self.subTest(theme=stem):
-                family = next(f for f, names in FAMILIES.items() if stem in names)
-                registry, errors = load_one(self.tmp, ROOT / "themes" / f"{stem}.py")
-                self.assertEqual(registry.themes, {})
-                self.assertEqual(errors, [])
-                self.assertEqual(len(registry.problems), 1)
-                self.assertIn(f"themes/{stem} is retired: merged into themes/{family}", registry.problems[0])
 
     def test_dim_reads_on_the_background_and_on_raised_rows_and_pending_differs_from_success(self):
         for path in THEME_FILES:

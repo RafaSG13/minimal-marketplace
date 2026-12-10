@@ -132,32 +132,6 @@ Install them from `/ext` → Themes and switch with `/theme`.
 | `widgets/transcript_minimap` | `widgets/transcript_minimap.py` | One coloured cell per message; click one to scroll to it. |
 | `widgets/usage` | `widgets/usage.py` | One panel with the context gauge and prompt-cache hit rate, an input-token sparkline and the session's token totals, plus a `cost` status segment; each request is priced from the model that answered it, and the price table is the `prices` setting. |
 
-### Retired
-
-Items that were merged into another or dropped stay here for one release as tombstones: they load, report that they are retired and do nothing else. Remove them with `/ext`; they are deleted from the repository at 1.0.0.
-
-| Item | Path | Why |
-| ---- | ---- | --- |
-| `widgets/files_touched` | `widgets/files_touched.py` | merged into widgets/changes, install it with /ext |
-| `widgets/diff_panel` | `widgets/diff_panel.py` | merged into widgets/changes, install it with /ext |
-| `widgets/context_gauge` | `widgets/context_gauge.py` | merged into widgets/usage, install it with /ext |
-| `widgets/token_sparkline` | `widgets/token_sparkline.py` | merged into widgets/usage, install it with /ext |
-| `widgets/plan_board` | `widgets/plan_board.py` | merged into worklog, install it with /ext |
-| `loose_ends` | `extensions/loose_ends.py` | merged into worklog, install it with /ext |
-| `tools/web_search` | `tools/web_search.py` | merged into tools/web, install it with /ext |
-| `tools/web_fetch` | `tools/web_fetch.py` | merged into tools/web, install it with /ext |
-| `widgets/tool_timeline` | `widgets/tool_timeline.py` | merged into widgets/agent_monitor, install it with /ext |
-| `widgets/live_activity` | `widgets/live_activity.py` | the running tool and its elapsed time are in minimal's working indicator |
-| `themes/catppuccin_latte` | `themes/catppuccin_latte.py` | merged into themes/catppuccin, install it with /ext |
-| `themes/rose_pine_dawn` | `themes/rose_pine_dawn.py` | merged into themes/rose_pine, install it with /ext |
-| `themes/solarized_dark` | `themes/solarized_dark.py` | merged into themes/solarized, install it with /ext |
-| `themes/solarized_light` | `themes/solarized_light.py` | merged into themes/solarized, install it with /ext |
-| `themes/github_dark` | `themes/github_dark.py` | merged into themes/github, install it with /ext |
-| `themes/github_light` | `themes/github_light.py` | merged into themes/github, install it with /ext |
-| `themes/dark` | `themes/dark.py` | merged into themes/classic, install it with /ext |
-| `themes/light` | `themes/light.py` | merged into themes/classic, install it with /ext |
-| `help_overlay` | `extensions/help_overlay.py` | `/help` lists key bindings since minimal 0.11 |
-
 ## Writing an item
 
 ### Layout
@@ -175,7 +149,7 @@ Installing keeps the category folder: `widgets/style_pack.py` becomes `~/.minima
 
 ```
 widgets/
-  context_gauge.py        a single-file item
+  usage.py                a single-file item
   my_panel/               a package item
     __init__.py           docstring, __version__, __api__, register(minimal)
     render.py             helper module
@@ -185,14 +159,14 @@ The category only groups items: any item may register anything. A folder and a f
 
 ### Metadata
 
-- **Name:** the file or folder name. Lowercase letters, digits and `_`, not starting with `_`. Unique within its folder. The extension id is `<name>` in `extensions/`, else `<category>/<name>` (e.g. `widgets/context_gauge`).
+- **Name:** the file or folder name. Lowercase letters, digits and `_`, not starting with `_`. Unique within its folder. The extension id is `<name>` in `extensions/`, else `<category>/<name>` (e.g. `widgets/usage`).
 - **Description:** the first line of the module docstring (required; `__init__.py` for packages).
 - **Version:** a top-level `__version__ = "1.0"` string (required). Bump it on every change so installed copies are offered the update.
 - **API:** a top-level `__api__ = "2"` string (required): the [minimal API version](https://github.com/RafaSG13/Minimal/blob/main/docs/extensions.md#api-versions) the item is written for. `"2"` runs on any 2.x, `"2.1"` on 2.1 or a later 2.x. minimal does not load an item without it, or one written for another major version, and `/ext` does not install it.
 - **Dependencies:** an optional top-level `__dependencies__ = ["termaid>=0.12"]` listing the third-party packages the item imports. `/ext` offers to install the missing ones, and CI installs them before checking the item.
 - **Tags:** an optional top-level `__tags__ = ["git", "ui"]`: keywords that `/ext search` and the model's `ext_search` match besides the name and description. Use only these: `git`, `ui`, `safety`, `context`, `agents`, `provider`, `theme`, `diagnostics`, `workflow`, `docker`, `files`, `github`, `search`, `integration`, `sandbox` (CI rejects any other).
 - The item must define a top-level `register(minimal)` function. Import only from `minimal.api`; everything else in minimal is internal.
-- **Retiring:** a retired item keeps its path and ships one last version: a new `__version__`, `__api__ = "2.5"`, the docstring `Retired: <reason>. Remove it with /ext.`, and a `register` whose only statement is `minimal.report_problem("<id> is retired: <reason>. Remove it with /ext.")`. Its catalogue row moves to the Retired table. CI checks all of it.
+- **Retiring:** a retired item keeps its path and ships one last version: a new `__version__`, `__api__ = "2.5"`, the docstring `Retired: <reason>. Remove it with /ext.`, and a `register` whose only statement is `minimal.report_problem("<id> is retired: <reason>. Remove it with /ext.")`. Its catalogue row moves to a `### Retired` table after the catalogue (add the section if there is none). CI checks all of it.
 - **Shared code:** a block copied into several items sits between `# --- vendored <name> ---` and `# --- end vendored <name> ---` and must equal `scripts/vendored/<name>.py` byte for byte; CI compares them.
 
 A theme needs only `background`, `foreground` and `accent`; minimal derives the other colours:
@@ -222,7 +196,7 @@ def register(minimal):
 Users override them in `settings.json` under `extensions.settings.<id>`:
 
 ```json
-{ "extensions": { "settings": { "widgets/context_gauge": { "limit": 1000000 } } } }
+{ "extensions": { "settings": { "widgets/my_panel": { "limit": 1000000 } } } }
 ```
 
 Unknown keys and values of the wrong type are reported on reload and the default is kept.

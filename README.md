@@ -1,10 +1,14 @@
-# minimal-marketplace
-
-<p>
-  <a href="https://github.com/RafaSG13/minimal-marketplace/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/RafaSG13/minimal-marketplace/check.yml?branch=main&label=check" alt="Check status"></a>
-  <a href="https://pypi.org/project/mnml-agent/"><img src="https://img.shields.io/pypi/v/mnml-agent?label=minimal&color=6f86f4" alt="minimal on PyPI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT License"></a>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/RafaSG13/Minimal/main/assets/brand/banner-marketplace.svg?sanitize=true" alt="minimal marketplace" width="100%">
 </p>
+
+<p align="center">
+  <a href="https://github.com/RafaSG13/minimal-marketplace/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/RafaSG13/minimal-marketplace/check.yml?branch=main&style=flat-square&label=check&labelColor=111111" alt="Check status"></a>
+  <a href="https://pypi.org/project/mnml-agent/"><img src="https://img.shields.io/pypi/v/mnml-agent?style=flat-square&label=minimal&labelColor=111111&color=2a2a2a" alt="minimal on PyPI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2a2a2a?style=flat-square&labelColor=111111" alt="MIT License"></a>
+</p>
+
+# minimal-marketplace
 
 Extensions, tools, widgets and themes for [minimal](https://github.com/RafaSG13/Minimal), the terminal coding-agent harness. This is minimal's default marketplace: `/ext` lists it out of the box.
 
@@ -29,6 +33,7 @@ Install minimal, which includes the Textual terminal UI:
 
 ```bash
 uv tool install mnml-agent
+uv tool install 'mnml-agent[all]'   # also Gemini and OpenAI-compatible servers
 ```
 
 Then run `minimal` and, inside it:

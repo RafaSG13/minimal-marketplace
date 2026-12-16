@@ -3,9 +3,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RafaSG13/minimal-marketplace/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/RafaSG13/minimal-marketplace/check.yml?branch=main&style=flat-square&label=check&labelColor=111111" alt="Check status"></a>
-  <a href="https://pypi.org/project/mnml-agent/"><img src="https://img.shields.io/pypi/v/mnml-agent?style=flat-square&label=minimal&labelColor=111111&color=2a2a2a" alt="minimal on PyPI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2a2a2a?style=flat-square&labelColor=111111" alt="MIT License"></a>
+  <a href="https://github.com/RafaSG13/minimal-marketplace/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/RafaSG13/minimal-marketplace/check.yml?branch=main&style=flat-square&label=check&labelColor=111111&color=3a3a3a" alt="Check status"></a>
+  <a href="https://pypi.org/project/mnml-agent/"><img src="https://img.shields.io/pypi/v/mnml-agent?style=flat-square&label=minimal&labelColor=111111&color=3a3a3a" alt="minimal on PyPI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square&labelColor=111111" alt="MIT License"></a>
 </p>
 
 # minimal-marketplace

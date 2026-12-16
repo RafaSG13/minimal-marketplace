@@ -12,7 +12,7 @@ Checkpoints belong to a session id (a fork or /new starts without any) and are k
 Clear them all with: git for-each-ref refs/minimal --format='delete %(refname)' | git update-ref --stdin
 """
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["git", "workflow", "safety"]
 
@@ -169,11 +169,12 @@ class Repo:
 
     def _temp_index(self):
         """A folder with a copy of the user's index (so unchanged files are not hashed again, and tracked files stay
-        tracked); returns ``(folder, env)``."""
+        tracked); returns ``(folder, env)``. ``copy2`` keeps the index's mtime, which git compares with each entry's
+        to catch same-second edits (racy git)."""
         folder = tempfile.mkdtemp(prefix="minimal-checkpoint-")
         index = os.path.join(folder, "index")
         try:
-            shutil.copyfile(self.index, index)
+            shutil.copy2(self.index, index)
         except OSError:
             pass  # no index yet (a new repository): start empty
         return folder, {"GIT_INDEX_FILE": index}

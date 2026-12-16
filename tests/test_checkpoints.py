@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 import unittest
 from unittest import mock
 
@@ -85,6 +86,21 @@ class CheckpointsTest(ItemTest):
         self.assertEqual(self.git("for-each-ref", "refs/heads"), branches)
         self.assertEqual(self.index_digest(), index)
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "staged.txt\n")
+
+    def test_a_same_size_edit_in_the_index_second_is_recorded(self):
+        self.git("config", "core.trustctime", "false")  # ctime would give the edit away; only mtime and size decide
+        then = int(time.time()) - 100
+        path = self.repo / "src" / "b.py"
+        os.utime(path, (then, then))
+        self.git("update-index", "--refresh")  # the entry now records mtime `then`
+        os.utime(self.repo / ".git" / "index", (then, then))  # index as old as the entry: git must re-read the file
+        path.write_text("print(2)\n")  # same size as print(1)
+        os.utime(path, (then, then))
+        # git itself sees the edit; --no-optional-locks keeps status from refreshing (rewriting) the index
+        self.assertEqual(self.git("--no-optional-locks", "status", "--porcelain"), " M src/b.py\n")
+        app = self.app()
+        self.say(app)
+        self.assertEqual(self.git("show", "refs/minimal/checkpoints/s/1:src/b.py"), "print(2)\n")
 
     def test_every_turn_adds_a_checkpoint_and_keep_prunes_the_oldest(self):
         app = self.app(keep=2)

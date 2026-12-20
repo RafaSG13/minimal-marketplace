@@ -109,7 +109,7 @@ class SandboxTest(BashMixin, ItemTest):
         self.assertIn(f"network: allow\nwritable: {os.path.realpath(self.tmp)}", text)
         self.assertIn(str(Path(os.path.realpath(self.tmp / "cache"))), text)
         self.assertIn(os.path.realpath(os.path.expanduser("~/.ssh")), text)
-        self.assertIn("covers the model's bash only", text)
+        self.assertIn("covers the model's bash and every ctx.run_process call", text)
         if DARWIN:
             self.assertEqual(app.registry.status["sandbox"].render(app.context), "sandbox:sandbox-exec")
 

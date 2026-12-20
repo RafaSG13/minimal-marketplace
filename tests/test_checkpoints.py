@@ -8,10 +8,11 @@ import shutil
 import stat
 import subprocess
 import time
+import traceback
 import unittest
 from unittest import mock
 
-from support import ItemTest, have, text_reply
+from support import ROOT, ItemTest, have, text_reply
 
 ITEM = "extensions/checkpoints.py"
 FILES = {".gitignore": "build/\n", "a.txt": "one\n", "src/b.py": "print(1)\n", "docs/read me.md": "doc\n"}
@@ -135,10 +136,18 @@ class CheckpointsTest(ItemTest):
         self.assertEqual(self.refs(), [])
 
     def test_register_spawns_nothing_and_disabled_registers_nothing(self):
-        with mock.patch("subprocess.run") as run:
+        real_run, spawned = subprocess.run, []
+
+        def spy(*args, **kwargs):
+            # Only the item's own calls count: a git poller thread leaked by an earlier test also runs subprocess.run.
+            if any(frame.filename == str(ROOT / ITEM) for frame in traceback.extract_stack()):
+                spawned.append(args)
+            return real_run(*args, **kwargs)
+
+        with mock.patch("subprocess.run", spy):
             registry, errors = self.load(ITEM)
         self.assertEqual(errors, [])
-        run.assert_not_called()
+        self.assertEqual(spawned, [])
         self.assertEqual({"undo", "rewind"} - set(registry.commands), set())
         registry, errors = self.load(ITEM, enabled=False)
         self.assertEqual(errors, [])

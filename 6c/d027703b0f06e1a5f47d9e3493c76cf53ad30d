@@ -1,0 +1,46 @@
+README.md
+  h_e81853c41416fb 15,67,75,78
+extensions/mcp.py
+  h_e81853c41416fb 10-11,14,35-36,371-373,385-389,401-405,407,452,457
+extensions/pr_review.py
+  h_e81853c41416fb 22-23,56-59,174-187,200,210-212,214
+extensions/sandbox.py
+  h_e81853c41416fb 13-15,24-25,156
+extensions/term_title.py
+  h_e81853c41416fb 3-5,11,14-15,51-52,93,95,98,100,106,111,119-136,151-153,155-188,192-193
+extensions/tripwire.py
+  h_e81853c41416fb 15-16,194-196,199-202,204-206,211,324,344,406
+tests/support.py
+  h_e81853c41416fb 30-31,37-55,231
+tests/test_git.py
+  h_e81853c41416fb 9-11,159,162,165-167,169
+tests/test_mcp.py
+  h_e81853c41416fb 11,205-206,218-228,244,249
+tests/test_sandbox.py
+  h_e81853c41416fb 112
+tests/test_term_title.py
+  h_e81853c41416fb 4,11,23-24,26,28-29,31-47,71-76,78-83,86-92,94-96,99-117,120-127,134,136,138-139,141-145,148-189,202,216-221,226,237-240,245-255,274-275,277-278
+tests/test_tripwire.py
+  h_e81853c41416fb 28-33,129,140,146,162,285,287
+tools/ast_grep.py
+  h_e81853c41416fb 17-18,31-32,76-82
+tools/docker.py
+  h_e81853c41416fb 16-17,35-36,86-91,93-94
+tools/gh.py
+  h_e81853c41416fb 15-16,30-31,106-112,114-117
+tools/git.py
+  h_e81853c41416fb 15-16,35-36,81-86,89
+tools/run_tests.py
+  h_e81853c41416fb 19-20,39-40,141-143,147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "6cd027703b0f06e1a5f47d9e3493c76cf53ad30d",
+  "prompts": {},
+  "humans": {
+    "h_e81853c41416fb": {
+      "author": "RafaSG13 <rafasrrg13@gmail.com>"
+    }
+  }
+}

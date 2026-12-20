@@ -17,14 +17,10 @@ import json
 import os
 import re
 import shutil
-import signal
-import subprocess
-import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 
-__version__ = "1.1"
-__api__ = "2.4"
+__version__ = "1.2"
+__api__ = "2.6"
 __tags__ = ["agents", "github", "git"]
 
 DEFAULTS = {
@@ -57,86 +53,10 @@ Your final message must contain exactly one fenced ```json code block holding an
 "file", "line", "severity", "title", "detail", "suggestion", and nothing else of substance. When you find nothing, the block is [].
 """
 
-# --- vendored runner ---
-SECRET_ENV = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")
-"""Variables a child process never inherits."""
-CAPTURE = 1_000_000
-"""Bytes kept of each stream of a command; the rest is read and dropped."""
-
-
-def _env():
-    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
-    env.update(GIT_TERMINAL_PROMPT="0", PAGER="cat", GIT_PAGER="cat", NO_COLOR="1")
-    return env
-
-
-def _drain(pipe, chunks):
-    kept = 0
-    for chunk in iter(lambda: pipe.read(65536), b""):
-        if kept < CAPTURE:
-            chunks.append(chunk[: CAPTURE - kept])
-            kept += len(chunk)
-
-
-def _run(argv, cwd, timeout, ctx, env=None, stdin=None):
-    """Run ``argv`` in ``cwd``; return ``(exit code, stdout, stderr)``.
-
-    The command gets its own process group: a timeout or the user's interrupt kills all of it. Raises ``RuntimeError``
-    for either (``<program> timed out after Ns`` / ``interrupted``).
-    """
-    proc = subprocess.Popen(
-        argv,
-        cwd=cwd,
-        env=_env() if env is None else env,
-        stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    )
-    out, err = [], []
-    readers = [
-        threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
-        threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True),
-    ]
-    for reader in readers:
-        reader.start()
-    try:
-        if stdin is not None:
-            try:
-                proc.stdin.write(stdin.encode("utf-8"))
-                proc.stdin.close()
-            except OSError:
-                pass
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                proc.wait(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                pass
-            failure = None
-            if ctx.cancelled:
-                failure = "interrupted"
-            elif time.monotonic() >= deadline:
-                failure = f"{os.path.basename(argv[0])} timed out after {timeout}s"
-            if failure:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-                proc.wait()
-                raise RuntimeError(failure)
-    finally:
-        for reader in readers:
-            reader.join(2)
-        proc.stdout.close()
-        proc.stderr.close()
-    return proc.returncode, _decode(out), _decode(err)
-
-
-def _decode(chunks):
-    return b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
-# --- end vendored runner ---
+CHILD_ENV = {"GIT_TERMINAL_PROMPT": "0", "PAGER": "cat", "GIT_PAGER": "cat", "NO_COLOR": "1"}
+"""Variables every command of this item gets: no prompts, no pager, no colour."""
+GH_ENV = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
+"""Extra variables of the ``gh`` commands: no prompts, no update notice."""
 
 
 def _clip(text, limit, how):
@@ -251,11 +171,20 @@ def render(findings, unanchored, not_parsed, partial, header):
 def register(minimal):
     settings = minimal.declare_settings(DEFAULTS, SCHEMA)
 
-    def run(argv, ctx, stdin=None):
-        code, out, err = _run(argv, ctx.cwd, 60, ctx, stdin=stdin)
-        if code != 0:
-            raise RuntimeError(f"{os.path.basename(argv[0])} {argv[1]} failed (exit {code}): {(err.strip() or out.strip())[:500]}")
-        return out
+    def quiet(argv, ctx, stdin=None, extra=None, timeout=60):
+        """Run ``argv`` in the working folder; the ``ProcessResult``, whatever its exit code."""
+        try:
+            return ctx.run_process(argv, timeout=timeout, env={**CHILD_ENV, **(extra or {})}, input=stdin)
+        except TimeoutError as e:
+            raise RuntimeError(str(e)) from None
+
+    def run(argv, ctx, stdin=None, extra=None):
+        r = quiet(argv, ctx, stdin, extra)
+        if r.returncode != 0:
+            raise RuntimeError(
+                f"{os.path.basename(argv[0])} {argv[1]} failed (exit {r.returncode}): {(r.stderr.strip() or r.stdout.strip())[:500]}"
+            )
+        return r.stdout
 
     def git(*args, ctx):
         exe = shutil.which("git")
@@ -268,7 +197,7 @@ def register(minimal):
         if exe is None:
             raise ValueError("gh is not installed or not on PATH; install it with brew install gh, then run `gh auth login`")
         try:
-            return run([exe, *args], ctx, stdin)
+            return run([exe, *args], ctx, stdin, GH_ENV)
         except RuntimeError as e:
             if "gh auth login" in str(e):
                 raise RuntimeError("gh is not authenticated; run `gh auth login`") from None
@@ -278,11 +207,11 @@ def register(minimal):
         exe = shutil.which("git")
         if exe is None:
             raise ValueError("git is not installed or not on PATH; install it with brew install git")
-        code, out, _ = _run([exe, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], ctx.cwd, 10, ctx)
-        if code == 0 and out.strip().startswith("origin/"):
-            return out.strip()
+        probe = quiet([exe, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], ctx, timeout=10)
+        if probe.returncode == 0 and probe.stdout.strip().startswith("origin/"):
+            return probe.stdout.strip()
         for name in ("main", "master"):
-            if _run([exe, "rev-parse", "--verify", "-q", name], ctx.cwd, 10, ctx)[0] == 0:
+            if quiet([exe, "rev-parse", "--verify", "-q", name], ctx, timeout=10).returncode == 0:
                 return name
         raise ValueError("no main or master branch to compare with; pass a target: /review <base>..<head>")
 

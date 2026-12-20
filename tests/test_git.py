@@ -6,6 +6,9 @@ import time
 import unittest
 from unittest import mock
 
+from minimal import config
+from minimal.api import TurnInterrupted
+
 from support import ItemTest, have
 
 ITEM = "tools/git.py"
@@ -153,15 +156,17 @@ class ProcessTest(ItemTest):
     def test_the_users_interrupt_kills_the_command(self):
         self.fake_bin("git", "#!/bin/sh\nsleep 30\n")
         registry, _ = self.load(ITEM)
-        with self.assertRaisesRegex(RuntimeError, "^interrupted$"):
+        with self.assertRaises(TurnInterrupted):
             registry.tools["git_status"].run({}, self.ctx(cancelled=True))
 
-    def test_the_child_gets_no_api_keys_and_no_prompts(self):
+    def test_the_child_gets_no_saved_api_keys_and_no_prompts(self):
         self.fake_bin("git", '#!/bin/sh\nenv | grep -E "^(ANTHROPIC_API_KEY|BRAVE_API_KEY|GIT_TERMINAL_PROMPT|NO_COLOR)="\n')
         registry, _ = self.load(ITEM)
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "secret", "BRAVE_API_KEY": "secret"}):
+        with mock.patch.dict(os.environ):
+            config.save_key("ANTHROPIC_API_KEY", "secret")
+            os.environ["BRAVE_API_KEY"] = "shell"  # exported in the shell, not saved by minimal: kept
             out = registry.tools["git_status"].run({}, self.ctx())
-        self.assertEqual(sorted(out.split()), ["GIT_TERMINAL_PROMPT=0", "NO_COLOR=1"])
+        self.assertEqual(sorted(out.split()), ["BRAVE_API_KEY=shell", "GIT_TERMINAL_PROMPT=0", "NO_COLOR=1"])
 
     def test_missing_git_says_how_to_install_it(self):
         registry, _ = self.load(ITEM)

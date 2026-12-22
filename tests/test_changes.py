@@ -501,8 +501,10 @@ class ChangesInAnAppTest(ItemTest):
             ITEM,
             [tool_reply("edit", {"path": "a.txt", "old_string": "two", "new_string": "2"}), text_reply("done")],
         )
-        self.addCleanup(app.registry._handlers["tool_result"][0].__self__.dispose)  # the worker thread
+        turn = app.registry._handlers["tool_result"][0].__self__
+        self.addCleanup(turn.dispose)  # the worker thread
         self.run_turn(app, "change it")
+        turn.flush()  # the diff is computed on the worker thread; run_turn does not join it
         rows = text(app.registry.panels["changes"].render(app.context))
         self.assertTrue(rows[1].startswith("M a.txt"), rows)
         self.assertIn("-two", rows)

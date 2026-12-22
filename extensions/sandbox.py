@@ -10,8 +10,9 @@ it (a write outside the project must fail, one inside must work). The default ``
 ``git push`` and ``npm install`` in ``bash``: set ``network`` to ``allow`` for those.
 
 Settings (``/ext settings sandbox``): ``enabled``, ``backend`` (``auto``, ``sandbox-exec``, ``bwrap``, ``docker``),
-``network``, ``extra_write``, ``deny_read`` and ``docker_image``. Only the ``bash`` tool is wrapped: the ``read``,
-``write`` and ``edit`` tools and extensions' own processes are not sandboxed by this.
+``network``, ``extra_write``, ``deny_read`` and ``docker_image``. The wrapper covers the model's ``bash`` and every
+``ctx.run_process`` call (API 2.6), so the processes other extensions start that way are sandboxed too. The ``read``,
+``write`` and ``edit`` tools and long-lived servers started by ``lsp`` and ``mcp`` stay outside it.
 """
 
 import os
@@ -20,8 +21,8 @@ import shutil
 import tempfile
 import uuid
 
-__version__ = "1.1"
-__api__ = "2.5"
+__version__ = "1.2"
+__api__ = "2.6"
 __tags__ = ["safety", "sandbox"]
 
 DEFAULTS = {
@@ -152,7 +153,7 @@ def register(minimal):
                 f"network: {p['network']}",
                 "writable: " + ", ".join(writable),
                 "unreadable: " + (", ".join(p["deny_read"]) or "(nothing)"),
-                "covers the model's bash only: the read, write and edit tools and extensions' own processes are outside it.",
+                "covers the model's bash and every ctx.run_process call (API 2.6); the read, write and edit tools and long-lived servers started by lsp and mcp are outside it.",
                 "/sandbox test checks that these rules hold.",
             ]
         )

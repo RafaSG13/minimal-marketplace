@@ -27,9 +27,30 @@ from minimal.extensions import loader
 from minimal.extensions.loader import load_extensions
 from minimal.extensions.registry import Registry
 from minimal.providers.base import Reply
+from minimal.api import ProcessResult, TurnInterrupted
+from minimal.tools import process
 
 ROOT = Path(__file__).resolve().parents[1]
 """The marketplace checkout."""
+
+
+def run_process(ctx: dict, argv, *, timeout=120, input=None, cwd=None, env=None) -> ProcessResult:
+    """What ``ctx.run_process`` does for the stand-in ``ctx`` made from ``ctx`` (its fields as a dict): the real runner
+    of minimal without a sandbox, in ``ctx["cwd"]``, stopped when ``ctx["cancelled"]`` is true."""
+    run_cwd = ctx["cwd"] if cwd is None else os.path.normpath(os.path.join(ctx["cwd"], cwd))
+    outcome = process.run(
+        list(argv),
+        cwd=run_cwd,
+        timeout=float(timeout),
+        cancelled=lambda: bool(ctx["cancelled"]),
+        input=None if input is None else input.encode("utf-8"),
+        env=env,
+    )
+    if outcome.stopped == "interrupted":
+        raise TurnInterrupted()
+    if outcome.stopped == "timeout":
+        raise TimeoutError(f"{os.path.basename(argv[0])} timed out after {timeout:g}s")
+    return ProcessResult(outcome.returncode, outcome.stdout, outcome.stderr)
 
 
 class RecordingProvider:
@@ -207,6 +228,7 @@ class ItemTest(unittest.TestCase):
             queue_user_message=lambda text: None,
         )
         base.update(extra)
+        base.setdefault("run_process", lambda argv, **kw: run_process(base, argv, **kw))
         return SimpleNamespace(**base)
 
     # --- the machine around the item ---------------------------------------------

@@ -6,10 +6,11 @@ from collections import deque
 
 from minimal.api import styled_line
 
-__version__ = "1.0"
+__version__ = "1.1"
 __api__ = "2.4"
 __tags__ = ["context", "diagnostics", "ui"]
 
+# --- vendored prices ---
 # Model-name prefix -> USD per million tokens (input, output, cache_read, cache_write): list prices that carry no
 # change date. Anthropic cache writes use the 5-minute rate; OpenAI lists no cache-write rate, so those cost the
 # input price. OpenAI prices are for prompts under 272K tokens.
@@ -33,6 +34,47 @@ PRICES: dict[str, tuple[float, float, float, float]] = {
     "gpt-5.4-mini": (0.75, 4.50, 0.075, 0.75),
     "gpt-5.4-nano": (0.20, 1.25, 0.02, 0.20),
 }
+
+
+def parse_prices(raw: dict) -> tuple[dict[str, tuple[float, float, float, float]], list[str]]:
+    """``(table, problems)``: the well-formed entries of the user's ``raw`` prices and a sentence per malformed one.
+
+    An entry is two numbers (input, output; cache reads and writes then cost the input price) or four
+    (input, output, cache read, cache write), none negative.
+    """
+    table: dict[str, tuple[float, float, float, float]] = {}
+    problems = []
+    for prefix, value in raw.items():
+        numbers = isinstance(value, (list, tuple)) and all(
+            isinstance(n, (int, float)) and not isinstance(n, bool) and n >= 0 for n in value
+        )
+        if not (isinstance(prefix, str) and prefix and numbers and len(value) in (2, 4)):
+            problems.append(
+                f"prices[{prefix!r}] = {value!r} is not [input, output] or [input, output, cache_read, cache_write]"
+            )
+        elif len(value) == 2:
+            table[prefix] = (float(value[0]), float(value[1]), float(value[0]), float(value[0]))
+        else:
+            table[prefix] = (float(value[0]), float(value[1]), float(value[2]), float(value[3]))
+    return table, problems
+
+
+def price_row(table: dict, model: str | None) -> tuple[float, float, float, float] | None:
+    """The row of the longest prefix of ``model`` in ``table``, or None if the model has no known price."""
+    keys = [k for k in table if (model or "").startswith(k)]
+    return table[max(keys, key=len)] if keys else None
+
+
+def request_cost(usage: dict, row: tuple[float, float, float, float]) -> float:
+    """USD of one request: ``usage`` (a dict of ``input_tokens``, ``output_tokens``, ``cache_read_tokens`` and
+    ``cache_write_tokens``; ``input_tokens`` includes both cache counts) at ``row``'s prices per million tokens."""
+    p_in, p_out, p_cr, p_cw = row
+    inp = usage.get("input_tokens") or 0
+    out = usage.get("output_tokens") or 0
+    read = usage.get("cache_read_tokens") or 0
+    write = usage.get("cache_write_tokens") or 0
+    return ((inp - read - write) * p_in + read * p_cr + write * p_cw + out * p_out) / 1e6
+# --- end vendored prices ---
 
 GLYPHS = {
     "left": "▕",
@@ -148,29 +190,6 @@ SCHEMA = {
     "styles": {"description": "Override a part's style: " + ", ".join(STYLES) + ", e.g. {\"ok\": \"$accent\"}."},
 }
 """Description, enum and range of each setting (``/ext settings widgets/usage``)."""
-
-
-def parse_prices(raw: dict) -> tuple[dict[str, tuple[float, float, float, float]], list[str]]:
-    """``(table, problems)``: the well-formed entries of the user's ``raw`` prices and a sentence per malformed one.
-
-    An entry is two numbers (input, output; cache reads and writes then cost the input price) or four
-    (input, output, cache read, cache write), none negative.
-    """
-    table: dict[str, tuple[float, float, float, float]] = {}
-    problems = []
-    for prefix, value in raw.items():
-        numbers = isinstance(value, (list, tuple)) and all(
-            isinstance(n, (int, float)) and not isinstance(n, bool) and n >= 0 for n in value
-        )
-        if not (isinstance(prefix, str) and prefix and numbers and len(value) in (2, 4)):
-            problems.append(
-                f"prices[{prefix!r}] = {value!r} is not [input, output] or [input, output, cache_read, cache_write]"
-            )
-        elif len(value) == 2:
-            table[prefix] = (float(value[0]), float(value[1]), float(value[0]), float(value[0]))
-        else:
-            table[prefix] = (float(value[0]), float(value[1]), float(value[2]), float(value[3]))
-    return table, problems
 
 
 def merged(name: str, given: dict, defaults: dict, problems: list[str], style: bool = False) -> dict:
@@ -305,8 +324,7 @@ class Digest:
 
     def price_of(self, model: str | None) -> tuple[float, float, float, float] | None:
         """The row of the longest prefix of ``model``, or None if the model has no known price."""
-        keys = [k for k in self.prices if (model or "").startswith(k)]
-        return self.prices[max(keys, key=len)] if keys else None
+        return price_row(self.prices, model)
 
     def add(self, usage: dict, model: str | None) -> None:
         """Count one request's ``usage`` (a dict of token counts) and price it at ``model``'s rates."""
@@ -322,9 +340,7 @@ class Digest:
         self.recent.append(inp)
         price = self.price_of(model)
         if price is not None:
-            p_in, p_out, p_cr, p_cw = price
-            fresh = inp - read - write
-            self.cost = (self.cost or 0.0) + (fresh * p_in + read * p_cr + write * p_cw + out * p_out) / 1e6
+            self.cost = (self.cost or 0.0) + request_cost(usage, price)
 
     def seed(self, messages: list, model: str | None) -> None:
         """Count the usage of the assistant messages of an existing history, all at ``model``'s price."""

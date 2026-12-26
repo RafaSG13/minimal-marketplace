@@ -12,7 +12,7 @@
 
 Extensions, tools, widgets and themes for [minimal](https://github.com/RafaSG13/Minimal), the terminal coding-agent harness. This is minimal's default marketplace: `/ext` lists it out of the box.
 
-Requires minimal 0.11 or later: the catalogue targets extension API 2.5. An item written for a newer API than your minimal provides is not offered as is: `/ext` installs the newest older version of it that your minimal can run, so an older minimal gets the newest version written for its API. Themes also take per-colour `overrides`.
+Requires minimal 1.0 or later: the catalogue targets extension API 2.5. An item written for a newer API than your minimal provides is not offered as is: `/ext` installs the newest older version of it that your minimal can run, so an older minimal gets the newest version written for its API. Themes also take per-colour `overrides`.
 
 ## Layout
 

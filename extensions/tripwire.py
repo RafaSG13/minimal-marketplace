@@ -12,14 +12,13 @@ set the timeout, how much output is kept, a debounce, the notes the model sees,
 progress and failure notices, and the panel.
 """
 
-__version__ = "2.10"
-__api__ = "2.4"
+__version__ = "2.11"
+__api__ = "2.6"
 __tags__ = ["safety", "diagnostics"]
 
 import hashlib
 import json
 import os
-import signal
 import subprocess
 import time
 from pathlib import Path
@@ -97,11 +96,6 @@ _data_dir = None
 
 def _state_file():
     return _data_dir() / "state.json"
-
-
-def _env():
-    """The environment of a child: ours without ``SECRET_ENV`` (the model's keys must not reach a repository's scripts)."""
-    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
 
 
 def check_settings(settings):
@@ -197,41 +191,24 @@ def _state():
     return data
 
 
-def _run_wire(cmd, cwd, settings):
-    """Run ``cmd`` in bash in ``cwd``; ``(passed, tail)``. A command that cannot start or runs over ``timeout`` fails."""
+def _run_wire(cmd, cwd, settings, ctx):
+    """Run ``cmd`` in bash in ``cwd`` through ``ctx.run_process``; ``(passed, tail)``. A command that cannot start or
+    runs over ``timeout`` fails."""
     timeout = settings["timeout"]
     try:
-        proc = subprocess.Popen(
-            ["/bin/bash", "-c", cmd],
-            cwd=cwd,
-            env=_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",
-            start_new_session=True,
-        )
-    except OSError as exc:
-        return False, f"could not run it: {exc}"
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            proc.kill()
-        try:
-            proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass  # a daemonised grandchild still holds the pipes; it is not ours to wait for
+        # run_process drops only the keys minimal saved; blank the ones exported in the shell too, as before
+        blank = {name: "" for name in SECRET_ENV}
+        result = ctx.run_process(["/bin/bash", "-c", cmd], timeout=timeout, cwd=str(cwd), env=blank)
+    except TimeoutError:
         return False, f"timed out after {timeout}s"
-    lines = (stdout + stderr).strip().splitlines()
+    except (OSError, ValueError) as exc:
+        return False, f"could not run it: {exc}"
+    lines = (result.stdout + result.stderr).strip().splitlines()
     tail = "\n".join(lines[-settings["tail_lines"] :]) or "(no output)"
     clip = settings["clip_chars"]
     if clip and len(tail) > clip:
         tail = "…" + tail[-clip:]
-    return proc.returncode == 0, tail
+    return result.returncode == 0, tail
 
 
 def _fingerprint(cwd):
@@ -344,7 +321,7 @@ def register(minimal):
         elif verb == "add":
             if not rest:
                 raise ValueError(USAGE)
-            ok, tail = _run_wire(rest, root, settings)
+            ok, tail = _run_wire(rest, root, settings, ctx)
             wires.append({"cmd": rest, "ok": ok, "tail": tail})
             mem["fp"] = _fingerprint(root)
             _save(root, state)
@@ -364,7 +341,7 @@ def register(minimal):
             for n, w in enumerate(wires, 1):
                 if settings["progress"]:
                     ctx.progress(f"tripwire {n}/{len(wires)}: {w['cmd']}")
-                w["ok"], w["tail"] = _run_wire(w["cmd"], root, settings)
+                w["ok"], w["tail"] = _run_wire(w["cmd"], root, settings, ctx)
             ctx.progress(None)
             state["edits_since_green"] = 0 if all(w["ok"] for w in wires) else state["edits_since_green"] + 1
             mem["fp"] = _fingerprint(root)
@@ -426,7 +403,7 @@ def register(minimal):
                 if settings["progress"]:
                     ctx.progress(f"tripwire {n}/{len(wires)}: {w['cmd']}")
                 before = w["ok"]
-                w["ok"], w["tail"] = _run_wire(w["cmd"], root, settings)
+                w["ok"], w["tail"] = _run_wire(w["cmd"], root, settings, ctx)
                 fields = {"cmd": w["cmd"], "tail": w["tail"]}
                 if before is True and not w["ok"]:
                     notes.append(settings["broke_note"].format(**fields))

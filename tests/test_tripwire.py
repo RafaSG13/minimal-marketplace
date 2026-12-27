@@ -25,6 +25,12 @@ def module():
 
 
 @unittest.skipUnless(have("git"), "git is not installed")
+def wire(test, cmd, cwd, settings):
+    """``_run_wire`` with the real ``ctx.run_process`` of an app that has the item loaded."""
+    app = test.make_app(ITEM, [], cwd=test.repo)
+    return module()._run_wire(cmd, cwd, settings, app.context)
+
+
 class TripwireTest(ItemTest):
     def setUp(self):
         super().setUp()
@@ -120,7 +126,7 @@ class TripwireTest(ItemTest):
         self.assertIn("tripwire state unreadable", panel)
 
     def test_an_invariant_that_cannot_start_fails_instead_of_crashing_the_call(self):
-        ok, tail = module()._run_wire("true", self.tmp / "missing-folder", dict(module().DEFAULTS))
+        ok, tail = wire(self, "true", self.tmp / "missing-folder", dict(module().DEFAULTS))
         self.assertFalse(ok)
         self.assertTrue(tail.startswith("could not run it: "), tail)
 
@@ -131,13 +137,13 @@ class TripwireTest(ItemTest):
             os.environ,
             {k: "secret" for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "BRAVE_API_KEY")},
         ):
-            self.assertEqual(module()._run_wire(script, self.repo, settings), (True, "(no output)"))
+            self.assertEqual(wire(self, script, self.repo, settings), (True, "(no output)"))
 
     def test_a_timeout_kills_the_whole_process_group_and_returns_promptly(self):
         pidfile = self.tmp / "pid"
         settings = {**module().DEFAULTS, "timeout": 1}
         start = time.monotonic()
-        ok, tail = module()._run_wire(f"sleep 30 & echo $! > {pidfile}; wait", self.repo, settings)
+        ok, tail = wire(self, f"sleep 30 & echo $! > {pidfile}; wait", self.repo, settings)
         self.assertEqual((ok, tail), (False, "timed out after 1s"))
         self.assertLess(time.monotonic() - start, 10)
         pid = int(pidfile.read_text())
@@ -153,7 +159,7 @@ class TripwireTest(ItemTest):
 
     def test_timeout_setting_and_tail_limits_apply(self):
         settings = dict(module().DEFAULTS)
-        self.assertEqual(module()._run_wire("seq 1 5; false", self.repo, {**settings, "tail_lines": 2}), (False, "4\n5"))
+        self.assertEqual(wire(self, "seq 1 5; false", self.repo, {**settings, "tail_lines": 2}), (False, "4\n5"))
 
     def test_git_children_get_no_keys_prompts_or_fsmonitor(self):
         log = self.tmp / "git.log"
@@ -276,9 +282,9 @@ class TripwireSettingsTest(ItemTest):
 
     def test_output_limits_default_and_settings(self):
         settings = dict(module().DEFAULTS)
-        ok, tail = module()._run_wire("seq 1 40; false", self.repo, settings)
+        ok, tail = wire(self, "seq 1 40; false", self.repo, settings)
         self.assertEqual(tail.splitlines()[0], "26")  # the last 15 lines by default
-        ok, tail = module()._run_wire("echo abcdefghij; false", self.repo, {**settings, "clip_chars": 4})
+        ok, tail = wire(self, "echo abcdefghij; false", self.repo, {**settings, "clip_chars": 4})
         self.assertEqual(tail, "…ghij")
 
     def test_panel_glyphs_and_title(self):

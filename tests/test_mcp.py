@@ -5,11 +5,10 @@ import importlib.util
 import json
 import os
 import sys
-import threading
 import time
 import unittest
 
-from support import ROOT, ItemTest
+from support import ROOT, ItemTest, text_reply
 
 ITEM = "extensions/mcp.py"
 
@@ -203,7 +202,8 @@ class McpTest(ItemTest):
         deadline = time.monotonic() + 15
         while not notes and time.monotonic() < deadline:
             time.sleep(0.1)
-        self.assertEqual(notes, [("mcp: fake: 6 tools found; run /reload to use them", "info")])
+        self.assertEqual(notes, [("mcp: fake: 6 tools ready", "info")])
+        self.assertIn("mcp__fake__echo", registry.tools)  # registered by the discovery, no /reload
         cached = json.loads(self.cache_path.read_text())["fake"]
         self.assertEqual([t["name"] for t in cached["tools"]], ["echo", "fail", "pic", "doc", "crash", "slow"])
         self.assertEqual(oct(self.cache_path.stat().st_mode & 0o777), "0o600")
@@ -214,6 +214,17 @@ class McpTest(ItemTest):
         registry.dispose()
         registry2, _ = self.load(ITEM, **self.server_settings())
         self.assertIn("mcp__fake__echo", registry2.tools)  # the next load registers the cached tools
+
+    def test_discovered_tools_reach_the_next_request_without_a_reload(self):
+        app = self.make_app(ITEM, [text_reply("one"), text_reply("two")], settings=self.server_settings())
+        self.addCleanup(app.shutdown)
+        app.registry.emit("session_start", {"ctx": app.context, "resumed": False})  # discovers in the background
+        self.run_turn(app, "first")
+        deadline = time.monotonic() + 15
+        while "mcp__fake__echo" not in app.registry.tools and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.run_turn(app, "second")
+        self.assertIn("mcp__fake__echo", app.provider.requests[1].tools)
 
     def test_a_server_that_fails_to_start_is_reported_by_the_notice(self):
         registry, _ = self.load(ITEM, servers={"broken": {"command": ["definitely-not-installed-xyz"]}})
@@ -230,12 +241,12 @@ class McpTest(ItemTest):
         ctx = self.ctx()
         listing = registry.commands["mcp"].run("", ctx)
         self.assertRegex(listing, r"^fake +cached +6 tools +")
-        self.assertTrue(listing.endswith("A server's tools appear after its first discovery and a /reload."))
+        self.assertTrue(listing.endswith("A server's tools appear after its first discovery."))
         self.call(registry, "echo", text="x")
         self.assertRegex(registry.commands["mcp"].run("", ctx), r"^fake +running +6 tools")
         self.assertEqual(registry.commands["mcp"].run("refresh nope", ctx), "unknown server 'nope'; configured: fake")
         out = registry.commands["mcp"].run("refresh fake", ctx)
-        self.assertEqual(out, "fake: 6 tools found\nRun /reload to use the new tool lists.")
+        self.assertEqual(out, "fake: 6 tools found\nNew tools are ready; tools a server dropped stay until /reload.")
 
     def test_loading_with_no_server_does_not_create_the_data_folder(self):
         registry, errors = self.load(ITEM)

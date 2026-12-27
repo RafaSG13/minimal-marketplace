@@ -7,11 +7,11 @@ Declare servers in ``extensions.settings.mcp.servers`` (global; a project's only
 Each server's tools appear as ``mcp__<server>__<tool>``. Starting minimal never starts a server: the tool list of each
 server is cached (``mcp_cache.json`` in the extension's global data folder, keyed by a hash of ``command``, ``env`` and
 ``cwd``), and the cached tools are registered at load. After ``session_start`` a background thread lists the servers
-that are not cached yet and says ``mcp: <server>: N tools found; run /reload to use them``. A server starts on its first
+that are not cached yet, registers their tools as soon as it has them (API 2.6: ``register_tool`` after ``register``;
+the model sees them from its next request) and says ``mcp: <server>: N tools ready``. A server starts on its first
 tool call and stays for the session; one that crashes restarts once. Every tool asks before it runs, unless the server
 has ``trust_hints`` and marks the tool ``readOnlyHint`` (then it runs as a read-only tool). ``/mcp`` lists the servers;
-``/mcp refresh [server]`` lists them again. A server's tools appear only after its first discovery and a ``/reload``
-(registering tools lazily needs an API newer than 2.5).
+``/mcp refresh [server]`` lists them again: new tools are ready at once, tools a server dropped stay until ``/reload``.
 
 Settings (``/ext settings mcp``): ``servers`` (``{name: {command, env, cwd, trust_hints, enabled}}``, merged key by key
 across settings layers), ``timeout`` (seconds to start and list), ``call_timeout`` (seconds for one call) and
@@ -32,8 +32,8 @@ from collections import deque
 
 from minimal.api import image_block
 
-__version__ = "1.1"
-__api__ = "2.4"
+__version__ = "1.2"
+__api__ = "2.6"
 __tags__ = ["integration"]
 
 PROTOCOL = "2025-06-18"
@@ -368,10 +368,9 @@ def register(minimal):
     def make_run(server, remote):
         return lambda input, ctx: call(server, remote, input, ctx)
 
-    for name, server in live.items():
-        tools = cached_tools(name)
-        state["status"][name] = "cached" if tools is not None else "not listed yet"
-        for spec in tools or []:
+    def register_server_tools(name, server, tools):
+        """Register ``tools`` (the server's tool list) as ``mcp__<name>__<tool>``. Safe after ``register`` returned."""
+        for spec in tools:
             remote = spec["name"]
             schema = spec.get("inputSchema") if isinstance(spec.get("inputSchema"), dict) else {}
             schema = {"type": "object", "properties": {}, **schema}
@@ -382,6 +381,11 @@ def register(minimal):
                 minimal.register_tool(tool_name(name, remote), make_run(server, remote), description, schema, confirm=False, read_only=True)
             else:
                 minimal.register_tool(tool_name(name, remote), make_run(server, remote), description, schema, confirm=True)
+
+    for name, server in live.items():
+        tools = cached_tools(name)
+        state["status"][name] = "cached" if tools is not None else "not listed yet"
+        register_server_tools(name, server, tools or [])
 
     def discover(name, ctx_cwd, notify, *, announce=True):
         """List ``name``'s tools with a process of its own, cache them and say so; returns the count or ``None``."""
@@ -394,8 +398,13 @@ def register(minimal):
             write_cache(name, entry, tools)
             cache()[name] = {"hash": config_hash(entry), "tools": tools}
             state["status"][name] = "cached"
+            if not stopping.is_set() and name in live:
+                try:
+                    register_server_tools(name, live[name], tools)
+                except RuntimeError:
+                    return None  # the extension was unloaded (/reload or exit) while the server was listing
             if announce:
-                notify(f"mcp: {name}: {len(tools)} tools found; run /reload to use them", "info")
+                notify(f"mcp: {name}: {len(tools)} tools ready", "info")
             return len(tools)
         except Exception as e:
             state["status"][name] = f"failed: {e}"
@@ -440,12 +449,12 @@ def register(minimal):
             for name in names:
                 count = discover(name, ctx.cwd, ctx.notify, announce=False)
                 lines.append(f"{name}: {count} tools found" if count is not None else f"{name}: {state['status'][name]}")
-            return "\n".join(lines + ["Run /reload to use the new tool lists."])
+            return "\n".join(lines + ["New tools are ready; tools a server dropped stay until /reload."])
         if word:
             return "usage: /mcp [refresh [server]]"
         if not servers:
             return "No MCP servers. Add some under extensions.settings.mcp.servers (/ext settings mcp)."
-        note = "A server's tools appear after its first discovery and a /reload."
+        note = "A server's tools appear after its first discovery."
         rows = []
         for name, entry in servers.items():
             if not entry["enabled"]:

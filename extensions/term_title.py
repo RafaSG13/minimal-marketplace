@@ -1,19 +1,18 @@
 """Terminal title: names the terminal window or tab from a template (default "minimal: <project> [idle|working]") and restores it on exit.
 
-It writes the title escape sequences through Textual's private ``app._driver`` (its writer thread, so they never
-interleave with Textual's own output) until ``ctx.ui.set_terminal_title`` exists.
+The title goes through ``ctx.ui.set_terminal_title`` (API 2.6): minimal saves the terminal's own title on the first
+call and gives it back on exit. The title is refreshed on session start and switch, on every turn start and end and on
+a mode change; when the template shows ``{branch}`` a 3-second timer also notices a branch that changed between turns.
 """
 
 from __future__ import annotations
 
 import string
-import sys
+import threading
 from pathlib import Path
 
-from textual.widgets import Static
-
-__version__ = "1.5"
-__api__ = "2.4"
+__version__ = "2.0"
+__api__ = "2.6"
 __tags__ = ["ui"]
 
 NAME = "term_title"
@@ -29,8 +28,6 @@ DEFAULTS = {
     "idle": "idle",
     "working": "working",
     "max_length": 100,
-    "restore": "",
-    "push_pop": True,
 }
 
 SCHEMA = {
@@ -49,22 +46,10 @@ SCHEMA = {
         "min": 10,
         "max": 500,
     },
-    "restore": {
-        "description": (
-            "The title to set on exit. Empty: pop the one the terminal had before (needs push_pop; most "
-            "terminals support it, a few, such as Terminal.app, ignore it)."
-        )
-    },
-    "push_pop": {
-        "description": "Save the terminal's title when starting and bring it back on exit (xterm window operations)."
-    },
 }
 
-PUSH = "\x1b[22;0t"
-"""Save the terminal's current title on its stack (xterm window ops, also iTerm2, kitty, WezTerm, tmux)."""
-
-POP = "\x1b[23;0t"
-"""Bring back the title saved by PUSH."""
+REFRESH_SECONDS = 3.0
+"""How often the branch is looked at between events, when the template uses ``{branch}``."""
 
 
 # --- vendored clean ---
@@ -104,55 +89,26 @@ def build_title(template: str, values: dict[str, str], max_length: int = 100) ->
     return title
 
 
-def osc_title(title: str) -> str:
-    """The escape sequence that sets the window and icon title (OSC 0) to ``title``."""
-    return f"\x1b]0;{clean(title)}\x07"
-
-
-class Terminal:
-    """Where title sequences go: Textual's driver while the UI runs, else the real terminal if there is one."""
-
-    def __init__(self) -> None:
-        self.app = None  # the Textual app, set by the anchor widget once mounted
-
-    def write(self, data: str) -> bool:
-        """Send ``data`` to the terminal; False if there is none to send it to."""
-        app = self.app
-        if app is not None and app.is_running:
-            driver = getattr(app, "_driver", None)  # Textual's writer thread: no interleaving with its own output
-            if driver is None:
-                return False
-            driver.write(data)
-            return True
-        # No UI (console mode), or the UI has exited: stdout is the real terminal again. While the UI runs, stdout
-        # is Textual's capture, never ``sys.__stdout__``, so this cannot write into the middle of its output.
-        stream = sys.__stdout__
-        if stream is None or sys.stdout is not stream or not stream.isatty():
-            return False
-        stream.write(data)
-        stream.flush()
-        return True
-
-
 class Title:
-    """Sets the title when the state changes and gives the terminal's own title back on exit."""
+    """Sets the title when it changes; minimal itself saves the terminal's title and gives it back on exit."""
 
-    def __init__(self, settings, terminal: Terminal) -> None:
+    def __init__(self, settings) -> None:
         self.settings = settings
-        self.terminal = terminal
-        self.pushed = False
         self.shown = ""
+        self.branch: str | None = None
         self.state = "idle"
+        self.lock = threading.Lock()
 
     def values(self, ctx) -> dict[str, str]:
         """What the template's placeholders stand for right now."""
         settings = self.settings
         git = ctx.git() if "{branch}" in settings["template"] else None
+        self.branch = (git.branch or "") if git else ""
         return {
             "prefix": settings["prefix"],
             "project": Path(ctx.cwd).name or ctx.cwd,
             "state": settings[self.state],
-            "branch": (git.branch or "") if git else "",
+            "branch": self.branch,
             "model": ctx.model or "",
             "provider": ctx.provider_name or "",
             "mode": ctx.mode or "",
@@ -160,44 +116,24 @@ class Title:
         }
 
     def show(self, ctx, state: str | None = None) -> None:
-        """Send the title for ``state`` (``"idle"`` or ``"working"``; ``None``: the last one) if it changed."""
-        if state is not None:
-            self.state = state
-        title = build_title(self.settings["template"], self.values(ctx), self.settings["max_length"])
-        if title == self.shown:
-            return
-        if self.settings["push_pop"] and not self.pushed:
-            self.pushed = self.terminal.write(PUSH)
-        if self.terminal.write(osc_title(title)):
-            self.shown = title
+        """Set the title for ``state`` (``"idle"`` or ``"working"``; ``None``: the last one) if it changed."""
+        with self.lock:
+            if state is not None:
+                self.state = state
+            title = build_title(self.settings["template"], self.values(ctx), self.settings["max_length"])
+            if title != self.shown and ctx.ui.set_terminal_title(title):
+                self.shown = title
 
-    def restore(self) -> None:
-        shown, pushed = self.shown, self.pushed
-        self.pushed = False
-        self.shown = ""
-        restore = clean(self.settings["restore"])
-        if restore and (shown or pushed):
-            self.terminal.write(osc_title(restore))
-        elif pushed:
-            self.terminal.write(POP)
+    def branch_changed(self, ctx) -> bool:
+        """Whether the git branch is not the one the title shows."""
+        git = ctx.git()
+        return ((git.branch or "") if git else "") != self.branch
 
-
-class Anchor(Static):
-    """Invisible: gives the extension the running app and refreshes the title when the UI redraws (a git branch
-    that changed, a reload, the end of a command)."""
-
-    DEFAULT_CSS = "Anchor { display: none; }"
-
-    def __init__(self, terminal: Terminal, tracker: Title) -> None:
-        super().__init__()
-        self.terminal = terminal
-        self.tracker = tracker
-
-    def on_mount(self) -> None:
-        self.terminal.app = self.app
-
-    def refresh_state(self, ctx) -> None:
-        self.tracker.show(ctx)
+    def restore(self, ctx) -> None:
+        """Give the terminal's own title back."""
+        with self.lock:
+            self.shown = ""
+            ctx.ui.set_terminal_title(None)
 
 
 def register(minimal):
@@ -212,12 +148,46 @@ def register(minimal):
             f"extensions.settings.term_title.template: {reason}; the default template {DEFAULTS['template']!r} is used until you fix it"
         )
         settings = {**settings, "template": DEFAULTS["template"]}
-    terminal = Terminal()
-    title = Title(settings, terminal)
+    title = Title(settings)
+    stopping = threading.Event()
+    timer: list[threading.Timer] = []
 
-    minimal.on("session_start", lambda event: title.show(event["ctx"], "idle"))
+    def poll():
+        """Look at the git branch every ``REFRESH_SECONDS`` and set the title when it changed; re-arms itself."""
+        if stopping.is_set():
+            return
+        ctx = minimal.ctx
+        try:
+            if ctx is not None and title.branch_changed(ctx):
+                title.show(ctx)
+        except Exception:
+            pass  # a repository that cannot be read right now: the next tick tries again
+        arm()
+
+    def arm():
+        if stopping.is_set():
+            return
+        timer[:] = [threading.Timer(REFRESH_SECONDS, poll)]
+        timer[0].daemon = True
+        timer[0].start()
+
+    def session_start(event):
+        title.show(event["ctx"], "idle")
+        if not timer and "{branch}" in settings["template"]:
+            arm()
+
+    def stop():
+        stopping.set()
+        for t in timer:
+            t.cancel()
+        ctx = minimal.ctx
+        if ctx is not None:
+            title.restore(ctx)
+
+    minimal.on("session_start", session_start)
+    minimal.on("session_switch", lambda event: title.show(event["ctx"]))
     minimal.on("turn_start", lambda event: title.show(event["ctx"], "working"))
     minimal.on("turn_end", lambda event: None if event["nested"] else title.show(event["ctx"], "idle"))
     minimal.on("mode_change", lambda event: title.show(event["ctx"]))
-    minimal.on_dispose(title.restore)
-    minimal.register_widget(NAME, lambda ctx: Anchor(terminal, title), area="bottom")
+    minimal.on("shutdown", lambda event: title.restore(event["ctx"]))
+    minimal.on_dispose(stop)

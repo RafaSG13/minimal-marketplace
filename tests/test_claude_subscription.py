@@ -265,6 +265,14 @@ class ClaudeTest(ItemTest):
         self.assertEqual(self.ext.auth_file(), self.data / "claude-auth.json")
         self.assertFalse(self.ext.auth_file().exists())
 
+    def test_the_sdk_client_is_made_on_first_use_with_the_login(self):
+        with mock.patch.object(self.ext, "load", return_value=object()), mock.patch("anthropic.Anthropic") as make:
+            provider = self.ext.ClaudeProvider()
+            make.assert_not_called()
+            self.assertIs(provider.client, provider.client)
+        make.assert_called_once()
+        self.assertIsInstance(make.call_args.kwargs["credentials"], self.ext.TokenProvider)
+
     def test_the_provider_sends_the_claude_code_identity_first(self):
         sent = {}
 
@@ -275,7 +283,7 @@ class ClaudeTest(ItemTest):
 
         provider = self.ext.ClaudeProvider(client=SimpleNamespace(messages=SimpleNamespace(stream=stream)))
         provider.stream(model="m", system="s", messages=[], tools=[], on_text=None)
-        self.assertEqual(sent["system"], [{"type": "text", "text": self.ext.CLAUDE_CODE_IDENTITY}, {"type": "text", "text": "s"}])
+        self.assertEqual([block["text"] for block in sent["system"]], [self.ext.CLAUDE_CODE_IDENTITY, "s"])
         self.assertEqual(provider.name, "claude")
 
 

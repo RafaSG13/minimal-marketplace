@@ -15,7 +15,7 @@ window fill); `/ext settings claude_subscription` sets the default model and the
 Install it with `/ext`, or `minimal ext install claude_subscription` before the first start.
 """
 
-__version__ = "1.4"
+__version__ = "1.5"
 __api__ = "2.3"
 __tags__ = ["provider"]
 
@@ -296,13 +296,20 @@ class ClaudeProvider(AnthropicProvider):
     identity = CLAUDE_CODE_IDENTITY
 
     def __init__(self, client: Any = None) -> None:
-        if client is None:
-            if load() is None:
-                raise ValueError(NOT_LOGGED_IN)
-            import anthropic
+        # Not super().__init__(None): it makes, or will make, a client that looks for an API key.
+        if client is not None:
+            super().__init__(client)
+        elif load() is None:
+            raise ValueError(NOT_LOGGED_IN)
 
-            client = anthropic.Anthropic(credentials=TokenProvider())
-        super().__init__(client)
+    def __getattr__(self, name: str) -> Any:
+        """Make ``client`` the first time it is read: importing the SDK takes about half a second."""
+        if name != "client":
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        import anthropic
+
+        self.client = anthropic.Anthropic(credentials=TokenProvider())
+        return self.client
 
 
 def _login() -> None:

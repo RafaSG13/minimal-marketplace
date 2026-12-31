@@ -1,20 +1,28 @@
-"""MCP client: use the tools of Model Context Protocol servers (stdio) as tools of the model. Install it with `/ext`.
+"""MCP client: use the tools of Model Context Protocol servers (stdio or HTTP) as tools of the model. Install it with `/ext`.
 
 Declare servers in ``extensions.settings.mcp.servers`` (global; a project's only after ``/trust``)::
 
-    {"servers": {"fs": {"command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]}}}
+    {"servers": {
+        "fs": {"command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]},
+        "tracker": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer ${TRACKER_TOKEN}"}}
+    }}
+
+A server has either a ``command`` (a program spoken to over stdio) or a ``url`` (a remote one, Streamable HTTP). In
+``headers``, ``${NAME}`` is replaced by that environment variable when a request is sent, so the token stays out of the
+settings file. A ``url`` must be https unless it is this machine, and redirects are not followed: both would send the
+headers somewhere else. There is no OAuth login: use a token the service gives you.
 
 Each server's tools appear as ``mcp__<server>__<tool>``. Starting minimal never starts a server: the tool list of each
-server is cached (``mcp_cache.json`` in the extension's global data folder, keyed by a hash of ``command``, ``env`` and
-``cwd``), and the cached tools are registered at load. After ``session_start`` a background thread lists the servers
+server is cached (``mcp_cache.json`` in the extension's global data folder, keyed by a hash of what
+identifies the server), and the cached tools are registered at load. After ``session_start`` a background thread lists the servers
 that are not cached yet, registers their tools as soon as it has them (API 2.6: ``register_tool`` after ``register``;
 the model sees them from its next request) and says ``mcp: <server>: N tools ready``. A server starts on its first
 tool call and stays for the session; one that crashes restarts once. Every tool asks before it runs, unless the server
 has ``trust_hints`` and marks the tool ``readOnlyHint`` (then it runs as a read-only tool). ``/mcp`` lists the servers;
 ``/mcp refresh [server]`` lists them again: new tools are ready at once, tools a server dropped stay until ``/reload``.
 
-Settings (``/ext settings mcp``): ``servers`` (``{name: {command, env, cwd, trust_hints, enabled}}``, merged key by key
-across settings layers), ``timeout`` (seconds to start and list), ``call_timeout`` (seconds for one call) and
+Settings (``/ext settings mcp``): ``servers`` (``{name: {command, env, cwd, url, headers, trust_hints, enabled}}``, merged key
+by key across settings layers), ``timeout`` (seconds to start and list), ``call_timeout`` (seconds for one call) and
 ``max_chars`` (longest tool output).
 """
 
@@ -28,11 +36,14 @@ import signal
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import deque
 
 from minimal.api import image_block
 
-__version__ = "1.2"
+__version__ = "1.3"
 __api__ = "2.6"
 __tags__ = ["integration"]
 
@@ -46,7 +57,8 @@ DEFAULTS = {"servers": {}, "timeout": 30, "call_timeout": 120, "max_chars": 3000
 SCHEMA = {
     "servers": {
         "description": "MCP servers by name ([a-z0-9_-]): {\"command\": [argv...], \"env\": {}, \"cwd\": \"\", "
-        "\"trust_hints\": false, \"enabled\": true}. Merged key by key across settings layers; a project's servers "
+        "\"trust_hints\": false, \"enabled\": true}, or {\"url\": \"https://...\", \"headers\": {}} for a remote one "
+        "(${NAME} in a header is an environment variable). Merged key by key across settings layers; a project's servers "
         "apply only after /trust. trust_hints lets a server's readOnlyHint skip the confirmation prompt.",
         "merge": "deep",
     },
@@ -66,9 +78,20 @@ def tool_name(server, tool):
 
 
 def config_hash(entry):
-    """What makes a cached tool list stale: the command, its environment and its folder."""
-    keys = {k: entry[k] for k in ("command", "env", "cwd")}
+    """What makes a cached tool list stale: the command, its environment and its folder, or the URL and its headers."""
+    keys = {k: entry[k] for k in (("url", "headers") if entry.get("url") else ("command", "env", "cwd"))}
     return hashlib.sha256(json.dumps(keys, sort_keys=True).encode()).hexdigest()
+
+
+def url_problem(url):
+    """Why ``url`` cannot be a server's; ``""`` if it can."""
+    if not isinstance(url, str):
+        return "url must be text"
+    parts = urllib.parse.urlsplit(url)
+    local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if not parts.hostname or parts.scheme not in ("http", "https"):
+        return "url must be an http(s) address"
+    return "" if parts.scheme == "https" or local else "url must use https (http only for localhost)"
 
 
 def parse_servers(value):
@@ -83,13 +106,18 @@ def parse_servers(value):
         if not isinstance(raw, dict):
             problems.append(f"{at} must be an object such as {{\"command\": [\"npx\", ...]}}; skipped")
             continue
-        unknown = [k for k in raw if k not in ("command", "env", "cwd", "trust_hints", "enabled")]
+        unknown = [k for k in raw if k not in ("command", "env", "cwd", "url", "headers", "trust_hints", "enabled")]
         entry = {"command": raw.get("command"), "env": raw.get("env", {}), "cwd": raw.get("cwd", ""), "trust_hints": raw.get("trust_hints", False), "enabled": raw.get("enabled", True)}
+        remote = "url" in raw
+        entry["url"], entry["headers"] = raw.get("url", ""), raw.get("headers", {})
         bad = [
             text
             for text, ok in (
                 (f"unknown field {unknown[0]!r}" if unknown else "", not unknown),
-                ("command must be a non-empty list of non-empty strings", isinstance(entry["command"], list) and bool(entry["command"]) and all(isinstance(p, str) and p for p in entry["command"])),
+                ("give either command or url, not both", not (remote and "command" in raw)),
+                (url_problem(entry["url"]) if remote else "", not remote or not url_problem(entry["url"])),
+                ("headers must be an object of text values and needs a url", (remote or not entry["headers"]) and isinstance(entry["headers"], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in entry["headers"].items())),
+                ("command must be a non-empty list of non-empty strings", remote or isinstance(entry["command"], list) and bool(entry["command"]) and all(isinstance(p, str) and p for p in entry["command"])),
                 ("env must be an object of text values", isinstance(entry["env"], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in entry["env"].items())),
                 ("cwd must be text", isinstance(entry["cwd"], str)),
                 ("trust_hints and enabled must be true or false", isinstance(entry["trust_hints"], bool) and isinstance(entry["enabled"], bool)),
@@ -274,6 +302,166 @@ class Server:
                 continue
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: following it would send the configured headers to another address."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def expand_headers(name, headers):
+    """``headers`` with each ``${NAME}`` replaced by that environment variable; ``ValueError`` if it is not set."""
+
+    def value(match):
+        if match.group(1) not in os.environ:
+            raise ValueError(
+                f"mcp server {name}: the environment variable {match.group(1)} is not set; export it or fix "
+                f"extensions.settings.mcp.servers.{name}.headers"
+            )
+        return os.environ[match.group(1)]
+
+    return {k: re.sub(r"\$\{(\w+)\}", value, v) for k, v in headers.items()}
+
+
+def event_messages(lines):
+    """The JSON-RPC messages of a ``text/event-stream`` body, as they arrive."""
+    data = []
+    for raw in lines:
+        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        if line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+        elif not line and data:
+            text, data = "\n".join(data), []
+            try:
+                yield json.loads(text)
+            except ValueError:
+                continue
+
+
+class HttpServer(Server):
+    """A remote MCP server spoken to over Streamable HTTP: every message is a POST, answered with JSON or an event stream."""
+
+    def __init__(self, name, entry, timeout):
+        super().__init__(name, entry, timeout)
+        self.ready = False
+        self.session = None
+
+    @property
+    def alive(self):
+        return self.ready
+
+    def start(self, cwd):
+        """Run the ``initialize`` handshake; ``RuntimeError``/``ValueError`` when it fails."""
+        self.session = None
+        self.request(
+            "initialize",
+            {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "minimal", "version": __version__}},
+            self.timeout,
+        )
+        self.ready = True
+        self.notify("notifications/initialized")
+
+    def _open(self, message, timeout, method="POST"):
+        headers = {
+            **expand_headers(self.name, self.entry["headers"]),
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": PROTOCOL,
+        }
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        body = None if message is None else json.dumps(message).encode("utf-8")
+        return OPENER.open(urllib.request.Request(self.entry["url"], data=body, headers=headers, method=method), timeout=timeout)
+
+    def _send(self, message):
+        """Send a notification; its failure is not an error, the next request reports it."""
+        try:
+            self._open(message, self.timeout).close()
+        except (OSError, ValueError):
+            pass
+
+    def _exchange(self, message, timeout, waiter):
+        """POST ``message`` and put its reply, or the exception, in ``waiter``. Runs on its own thread."""
+        try:
+            with self._open(message, timeout) as response:
+                if message["method"] == "initialize":
+                    self.session = response.headers.get("Mcp-Session-Id")
+                if response.headers.get_content_type() == "text/event-stream":
+                    replies = event_messages(response)
+                else:
+                    replies = [json.loads(response.read())]
+                for reply in replies:  # an event stream may carry notifications before the reply
+                    if isinstance(reply, dict) and reply.get("id") == message["id"] and ("result" in reply or "error" in reply):
+                        waiter.put(reply)
+                        return
+            waiter.put(RuntimeError("the server closed the connection without a reply"))
+        except Exception as e:
+            waiter.put(e)
+
+    def request(self, method, params, timeout, cancelled=lambda: False):
+        with self.lock:
+            self.next_id += 1
+            ident = self.next_id
+        waiter = queue.Queue()
+        message = {"jsonrpc": "2.0", "id": ident, "method": method, "params": params}
+        threading.Thread(target=self._exchange, args=(message, timeout, waiter), daemon=True).start()
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                reply = waiter.get(timeout=0.2)
+                break
+            except queue.Empty:
+                pass
+            if cancelled():
+                self.notify("notifications/cancelled", {"requestId": ident, "reason": "interrupted"})
+                raise RuntimeError("interrupted")
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"mcp server {self.name}: {method} timed out after {timeout}s")
+        if isinstance(reply, Exception):
+            raise self._failure(reply, method, timeout) from None
+        if "error" in reply:
+            error = reply["error"]
+            raise RuntimeError(f"mcp server {self.name}: {error.get('message', 'error') if isinstance(error, dict) else error}")
+        return reply.get("result") or {}
+
+    def _failure(self, error, method, timeout):
+        """What to raise for a failed POST, saying how to fix it."""
+        if isinstance(error, urllib.error.HTTPError):
+            if error.code == 404 and self.session:
+                self.ready = False  # the server dropped the session: the next call starts another
+                return RuntimeError(f"mcp server {self.name}: its session expired; call the tool again")
+            hint = ""
+            if error.code in (401, 403):
+                hint = f"; check the token in extensions.settings.mcp.servers.{self.name}.headers (there is no OAuth login)"
+            elif 300 <= error.code < 400:
+                hint = f"; it redirects to {error.headers.get('Location', 'another address')}: put the final address in url"
+            return RuntimeError(f"mcp server {self.name}: HTTP {error.code} {error.reason}{hint}")
+        if isinstance(error, TimeoutError):
+            return RuntimeError(f"mcp server {self.name}: {method} timed out after {timeout}s")
+        if isinstance(error, urllib.error.URLError):
+            return RuntimeError(f"mcp server {self.name}: cannot reach {self.entry['url']}: {error.reason}")
+        return error if isinstance(error, ValueError) and str(error).startswith("mcp server") else RuntimeError(f"mcp server {self.name}: {error}")
+
+    def stop(self):
+        ready, self.ready = self.ready, False
+        if ready and self.session:  # tell the server, without making an exit wait for it
+            threading.Thread(target=self._end_session, daemon=True).start()
+
+    def _end_session(self):
+        try:
+            self._open(None, 5, method="DELETE").close()
+        except (OSError, ValueError):
+            pass
+
+
+def connect(name, entry, timeout):
+    """The client for a server's settings ``entry``; nothing is started."""
+    return (HttpServer if entry["url"] else Server)(name, entry, timeout)
+
+
 def result_blocks(result, limit):
     """The model-facing output of a ``tools/call`` result: text (clipped), or text and image blocks."""
     texts, images = [], []
@@ -304,7 +492,7 @@ def register(minimal):
     servers, problems = parse_servers(settings["servers"])
     for problem in problems:
         minimal.report_problem(problem)
-    live = {name: Server(name, entry, settings["timeout"]) for name, entry in servers.items() if entry["enabled"]}
+    live = {name: connect(name, entry, settings["timeout"]) for name, entry in servers.items() if entry["enabled"]}
     state = {"status": {}, "discovering": set()}
     stopping = threading.Event()
 
@@ -390,7 +578,7 @@ def register(minimal):
     def discover(name, ctx_cwd, notify, *, announce=True):
         """List ``name``'s tools with a process of its own, cache them and say so; returns the count or ``None``."""
         entry = servers[name]
-        probe = Server(name, entry, settings["timeout"])
+        probe = connect(name, entry, settings["timeout"])
         state["discovering"].add(probe)
         try:
             probe.start(ctx_cwd)
@@ -464,7 +652,7 @@ def register(minimal):
             tools = cached_tools(name)
             status = "running" if server.alive else state["status"].get(name, "not listed yet")
             count = f"{len(tools)} tools" if tools is not None else "no tool list"
-            rows.append(f"{name:<16} {status}  {count}  {' '.join(entry['command'])}")
+            rows.append(f"{name:<16} {status}  {count}  {entry['url'] or ' '.join(entry['command'])}")
         return "\n".join([*rows, note])
 
     minimal.register_command("mcp", mcp, description="MCP servers: /mcp lists them, /mcp refresh [server] lists their tools again")

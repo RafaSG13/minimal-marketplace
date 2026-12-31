@@ -5,8 +5,11 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 from support import ROOT, ItemTest, text_reply
 
@@ -269,6 +272,142 @@ class McpTest(ItemTest):
             self.assertIn(needle, problems)
         self.assertEqual(len(registry.problems), 4)
         self.assertIn("ok  ", registry.commands["mcp"].run("", self.ctx()) + "  ")
+
+
+class RemoteTest(ItemTest):
+    """A server reached by url: a real HTTP server on this machine."""
+
+    def setUp(self):
+        super().setUp()
+        test = self
+        self.requests, self.sessions, self.mode = [], 0, "json"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, code, body=b"", kind="application/json", **headers):
+                self.send_response(code)
+                for key, value in {"Content-Type": kind, "Content-Length": str(len(body)), **headers}.items():
+                    self.send_header(key.replace("_", "-"), value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_DELETE(self):
+                test.requests.append(("DELETE", self.headers, None))
+                self.reply(200)
+
+            def do_POST(self):
+                message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.requests.append((message["method"], self.headers, message))
+                if test.mode == "redirect":
+                    return self.reply(302, Location="https://elsewhere.example/mcp")
+                if self.headers.get("Authorization") != "Bearer s3cret":
+                    return self.reply(401)
+                if "id" not in message:
+                    return self.reply(202)
+                if message["method"] == "initialize":
+                    test.sessions += 1
+                    return self.answer(message, {"protocolVersion": "2025-06-18"}, Mcp_Session_Id=f"s{test.sessions}")
+                if self.headers.get("Mcp-Session-Id") != f"s{test.sessions}":
+                    return self.reply(404)
+                if message["method"] == "tools/list":
+                    return self.answer(message, {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]})
+                text = message["params"]["arguments"].get("text", "")
+                if text == "slow":
+                    time.sleep(3)
+                self.answer(message, {"content": [{"type": "text", "text": "echo: " + text}]})
+
+            def answer(self, message, result, **headers):
+                body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result})
+                if test.mode == "json":
+                    return self.reply(200, body.encode(), **headers)
+                note = json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": {}})
+                self.reply(200, f": hi\n\nevent: message\ndata: {note}\n\ndata: {body}\n\n".encode(), "text/event-stream", **headers)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}/mcp"
+        env = mock.patch.dict(os.environ, {"TRACKER_TOKEN": "s3cret"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def connect(self, headers=None, **settings):
+        """The registry after the discovery of the server, and what it notified."""
+        entry = {"url": self.url, "headers": headers if headers is not None else {"Authorization": "Bearer ${TRACKER_TOKEN}"}}
+        registry, errors = self.load(ITEM, servers={"tracker": entry}, **settings)
+        self.assertEqual((errors, registry.problems), ([], []))
+        self.addCleanup(registry.dispose)
+        notes = []
+        registry.emit("session_start", {"ctx": self.ctx(notify=lambda text, kind="info": notes.append(text)), "resumed": False})
+        deadline = time.monotonic() + 10
+        while not notes and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return registry, notes
+
+    def test_tools_are_listed_and_called_with_json_and_with_event_stream_replies(self):
+        for self.mode in ("json", "sse"):
+            with self.subTest(mode=self.mode):
+                registry, notes = self.connect()
+                self.assertEqual(notes, ["mcp: tracker: 1 tools ready"] if self.mode == "json" else [])  # cached by then
+                self.assertEqual(registry.tools["mcp__tracker__echo"].run({"text": "hi"}, self.ctx()), "echo: hi")
+                self.assertIn(self.url, registry.commands["mcp"].run("", self.ctx()))
+                self.assertTrue(registry.tools["mcp__tracker__echo"].confirm)
+
+    def test_the_token_comes_from_the_environment_and_stays_out_of_the_cache(self):
+        self.connect()
+        self.assertEqual({h["Authorization"] for _, h, _ in self.requests}, {"Bearer s3cret"})
+        cache = (self.tmp / "home" / "data" / "global" / "mcp" / "mcp_cache.json").read_text()
+        self.assertNotIn("s3cret", cache)
+        with mock.patch.dict(os.environ):
+            del os.environ["TRACKER_TOKEN"]
+            registry, _ = self.load(ITEM, servers={"tracker": {"url": self.url, "headers": {"Authorization": "Bearer ${TRACKER_TOKEN}"}}})
+            with self.assertRaisesRegex(ValueError, "environment variable TRACKER_TOKEN is not set; export it"):
+                registry.tools["mcp__tracker__echo"].run({}, self.ctx())
+
+    def test_an_expired_session_is_replaced_on_the_next_call(self):
+        registry, _ = self.connect()
+        echo = registry.tools["mcp__tracker__echo"].run
+        echo({"text": "a"}, self.ctx())
+        self.sessions += 1  # the server forgot the session
+        with self.assertRaisesRegex(RuntimeError, "its session expired; call the tool again"):
+            echo({"text": "b"}, self.ctx())
+        self.assertEqual(echo({"text": "c"}, self.ctx()), "echo: c")
+
+    def test_refused_tokens_and_redirects_say_how_to_fix_them(self):
+        _, notes = self.connect(headers={"Authorization": "Bearer wrong"})
+        self.assertRegex(notes[0], r"HTTP 401 Unauthorized; check the token in extensions\.settings\.mcp\.servers\.tracker\.headers")
+        self.mode = "redirect"
+        _, notes = self.connect(headers={"Authorization": "Bearer s3cret", "X": "1"})
+        self.assertIn("it redirects to https://elsewhere.example/mcp: put the final address in url", notes[0])
+
+    def test_a_slow_call_times_out_and_an_interrupt_does_not_wait(self):
+        registry, _ = self.connect(call_timeout=1)
+        echo = registry.tools["mcp__tracker__echo"].run
+        with self.assertRaisesRegex(RuntimeError, r"^mcp server tracker: tools/call timed out after 1s$"):
+            echo({"text": "slow"}, self.ctx())
+        started = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, "^interrupted$"):
+            echo({"text": "slow"}, self.ctx(cancelled=True))
+        self.assertLess(time.monotonic() - started, 0.9)
+
+    def test_entries_that_would_leak_or_make_no_sense_are_refused(self):
+        servers = {
+            "plain": {"url": "http://example.com/mcp"},
+            "both": {"url": "https://example.com", "command": ["x"]},
+            "scheme": {"url": "file:///etc/passwd"},
+            "heads": {"command": ["x"], "headers": {"A": "b"}},
+            "ok": {"url": "https://example.com/mcp"},
+        }
+        registry, errors = self.load(ITEM, servers=servers)
+        self.assertEqual(errors, [])
+        problems = "\n".join(registry.problems)
+        for needle in ("plain: url must use https", "both: give either command or url", "scheme: url must be an http(s) address", "heads: headers must be"):
+            self.assertIn(needle, problems)
+        self.assertEqual(len(registry.problems), 4)
 
 
 if __name__ == "__main__":

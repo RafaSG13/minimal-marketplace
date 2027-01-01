@@ -93,6 +93,15 @@ class CompactTest(ItemTest):
         self.run_command(app, "/compact")
         self.assertEqual(texts(app.messages), [SUMMARY_PREFIX + "S1", ACK, "q", "a"])
 
+    def test_a_question_with_a_picture_is_an_exchange_like_any_other(self):
+        app = self.app()
+        picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+        question = [{"type": "text", "text": "what is this?"}, picture]
+        app.messages[:] = exchange(question, "a dot")
+        app.provider.replies = [text_reply("S1")]
+        self.run_command(app, "/compact")
+        self.assertEqual(app.messages[2]["content"], question)
+
     def test_a_reply_without_text_changes_nothing(self):
         app = self.app()
         app.messages[:] = exchange("q", "a")

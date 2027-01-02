@@ -33,10 +33,8 @@ UI_KEYS = (
     "ui.sidebar_width",
     "ui.status",
     "ui.widgets",
-    "ui.css",
 )
-"""The settings a profile holds: every `ui.*` key of docs/settings.md. `ui.css` is global-only, which is where a
-profile is applied."""
+"""The settings a profile holds: every `ui.*` key of docs/settings.md."""
 
 BUILTIN = {
     "focus": {"settings": {"ui.sidebar": "hidden"}, "theme": None},

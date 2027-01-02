@@ -26,3 +26,13 @@ jobs:
       - run: python3 scripts/check_items.py
       # Behaviour of the items that have tests (tests/), against minimal's main branch.
       - run: uv run --no-project --with "mnml-agent[all] @ git+https://github.com/RafaSG13/Minimal@v2" python -m unittest discover -s tests
+      # Types of the items that draw with React (ui.tsx), with the ones minimal's interface gives them.
+      - uses: actions/checkout@v7
+        with:
+          repository: RafaSG13/Minimal
+          ref: v2
+          path: minimal
+          persist-credentials: false
+      - run: npm ci
+        working-directory: minimal/ui
+      - run: python3 minimal/scripts/check_tsx.py extensions tools widgets

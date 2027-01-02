@@ -1,19 +1,20 @@
 """creator: the tools' confirm/read_only flags, the name rule, where files may be written, the lint vocabulary and the
 environment ``ext_check`` hands to the process that loads an item.
 
-The skeletons, ``ext_list``, ``ext_catalogue_row``, ``/create`` and the lint's api/schema rules are covered here too.
+The skeletons (files, and the folder with a ``ui.tsx``), ``ext_list``, ``ext_catalogue_row``, ``/create`` and the lint's
+api, schema, removed-call and ``ui.tsx`` rules are covered here too.
 """
 
 from __future__ import annotations
 
-import json
+import inspect
 import os
 import subprocess
 import sys
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
+from minimal.api import ui
 from minimal.extensions import loader, marketplace
 
 from support import ROOT, ItemTest
@@ -57,19 +58,126 @@ class CreatorTest(ItemTest):
         # it loads the checked item, which runs its code: not a read-only tool
         self.assertFalse(tools["ext_check"].read_only)
 
-    def test_the_skeletons_and_the_guide_teach_api_2_5_and_the_lint_knows_later_features(self):
-        for kind in ("extension", "tool", "widget", "theme"):
-            self.assertIn('__api__ = "2.5"', self.call("ext_template", kind=kind), kind)
-        head, _, rest = self.call("ext_api").partition("\n")
-        self.assertIn("# Writing for API 2.5", rest)
-        self.assertIn("data_dir()", rest)
+    def test_the_guide_has_every_component_with_its_arguments_and_nothing_that_was_removed(self):
+        guide = self.module.GUIDE
+        for name, fn in inspect.getmembers(ui, inspect.isfunction):
+            if name.startswith("_") or fn.__module__ != ui.__name__ or name == "component_of":
+                continue
+            with self.subTest(name):
+                listed = guide.partition(f"ui.{name}(")[2].partition(")")[0]
+                params = inspect.signature(fn).parameters.values()
+                wanted = [f"*{p.name}" if p.kind is p.VAR_POSITIONAL else p.name for p in params]
+                if name == "text":
+                    wanted = ["lines"]
+                self.assertEqual([part.partition("=")[0].strip() for part in listed.split(",")], wanted)
+        taught = [guide, self.module.PROMPT, *(self.call("ext_template", kind=kind) for kind in self.module.CATEGORIES)]
+        for gone in ("Textual", "register_widget", "register_css", "ui.screen", '"2.'):
+            self.assertFalse([text for text in taught if gone in text], gone)
+
+    def test_the_lint_names_the_api_a_feature_needs(self):
+        source = '"""x"""\n__api__ = "3"\n__tags__ = ["ui"]\ndef register(minimal):\n    minimal.report_problem("x")\n'
+        self.assertEqual(self.module.lint(source), ([], []))
+        with mock.patch.dict(self.module.FEATURES, {"report_problem": (3, 1)}):
+            [problem], _ = self.module.lint(source)
+            self.assertEqual(
+                problem, '__api__ is "3" but the code uses API 3.1 features (report_problem): set __api__ = "3.1"'
+            )
+            self.assertEqual(self.module.lint(source.replace('"3"', '"3.1"')), ([], []))
+
+    def test_ext_check_fails_on_calls_api_3_removed_even_where_loading_does_not_reach_them(self):
         self.write(
-            "sand.py",
-            '"""Sand."""\n__version__ = "1.0"\n__api__ = "2.4"\n__tags__ = ["sandbox"]\n\n\n'
-            "def register(minimal):\n    minimal.set_command_wrapper(lambda argv, ctx: argv)\n",
+            "old.py",
+            '"""Old."""\n__version__ = "1.0"\n__api__ = "3"\n__tags__ = ["ui"]\n\n\ndef register(minimal):\n'
+            '    @minimal.command(description="x")\n    def show(args, ctx):\n'
+            "        from textual.screen import Screen\n\n"
+            "        ctx.ui.screen(Screen)\n        ctx.focus_composer()\n",
         )
-        with self.assertRaisesRegex(RuntimeError, r'LINT __api__ is "2.4" but .*set_command_wrapper.*__api__ = "2.5"'):
-            self.call("ext_check", path="sand.py")
+        with self.assertRaises(RuntimeError) as caught:
+            self.call("ext_check", path="old.py")
+        report = str(caught.exception)
+        self.assertIn("LINT ui.screen was removed in API 3.0: use ctx.ui.view", report)
+        self.assertIn("LINT ctx.focus_composer was removed", report)
+        self.assertIn("note minimal does not draw with Textual", report)
+
+    def test_ext_new_with_ui_writes_a_folder_that_passes_the_check_and_loads(self):
+        said = self.call("ext_new", name="demo", kind="widget", ui=True)
+        folder = self.global_root / "widgets" / "demo"
+        self.assertIn(f"Created {folder} (__init__.py, ui.tsx).", said)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["__init__.py", "ui.tsx"])
+        self.assertFalse([p for p in folder.iterdir() if "__NAME__" in p.read_text()])
+        report = self.call("ext_check", path=str(folder))
+        self.assertEqual(report.splitlines(), ["ok   widgets/demo 1.0"])
+
+        (self.project / "b.txt").write_text("")
+        (self.project / "a.txt").write_text("")
+        app = self.make_app(str(folder), [], cwd=self.project, session_id="s2")
+        drawn = app.registry.panels["demo"].render(app.context)
+        self.assertEqual((drawn.props["name"], drawn.props["props"]), ("Files", {"names": ["a.txt", "b.txt"]}))
+        drafts = []
+        ui_type = type(app.context.ui)
+        with (
+            mock.patch.object(ui_type, "set_draft", lambda self, text, *, append=False: drafts.append(text)),
+            mock.patch.object(ui_type, "view", lambda self, render, title="": "b.txt"),
+        ):
+            drawn.on_event(app.context, "a.txt")
+            app.registry.commands["demo"].run("", app.context)
+        self.assertEqual(drafts, ["@a.txt ", "@b.txt "])
+
+    def test_ui_is_for_widgets_and_a_name_is_a_file_or_a_folder_but_not_both(self):
+        for tool in ("ext_new", "ext_template"):
+            with self.assertRaisesRegex(ValueError, "^ui goes with kind 'widget' only$"):
+                self.call(tool, name="demo", kind="tool", ui=True)
+        self.assertEqual(self.files(), [])
+        folder = self.global_root / "widgets" / "demo"
+        self.call("ext_new", name="demo", kind="widget", ui=True)
+        for with_ui in (True, False):
+            with self.assertRaisesRegex(ValueError, f"^{folder} exists; edit it instead$"):
+                self.call("ext_new", name="demo", kind="widget", ui=with_ui)
+        self.call("ext_new", name="plain", kind="widget")
+        with self.assertRaisesRegex(ValueError, r"plain\.py exists; edit it instead$"):
+            self.call("ext_new", name="plain", kind="widget", ui=True)
+        shown = self.call("ext_template", kind="widget", ui=True)
+        self.assertIn("=== __init__.py ===\n", shown)
+        self.assertIn("=== ui.tsx ===\n", shown)
+
+    def test_ext_check_compares_the_components_of_a_folder_with_its_ui_file(self):
+        self.call("ext_new", name="demo", kind="widget", ui=True)
+        folder = self.global_root / "widgets" / "demo"
+        interface = folder / "ui.tsx"
+        good = interface.read_text()
+        interface.write_text('import { Box } from "ink"\n' + good.replace("function Files", "function Folders"))
+        with self.assertRaises(RuntimeError) as caught:
+            self.call("ext_check", path=str(folder))
+        self.assertIn("LINT ui.tsx does not export the component 'Files'", str(caught.exception))
+        self.assertIn("LINT ui.tsx imports 'ink'", str(caught.exception))
+        for exported in ("const Shown = () => null\nexport { Shown as Files }\n", 'export * from "./files.tsx"\n'):
+            interface.write_text(exported)
+            self.assertNotIn("LINT", self.call("ext_check", path=str(folder)))
+        interface.unlink()
+        with self.assertRaisesRegex(RuntimeError, "LINT component 'Files' needs a folder with a ui.tsx"):
+            self.call("ext_check", path=str(folder))
+
+    def test_the_lint_reads_the_other_modules_of_a_folder(self):
+        package = self.project / "pkg"
+        package.mkdir()
+        (package / "__init__.py").write_text(
+            '"""Pkg."""\n__version__ = "1.0"\n__api__ = "3"\n__tags__ = ["ui"]\n\n\ndef register(minimal):\n    pass\n'
+        )
+        (package / "screens.py").write_text("def show(ctx):\n    ctx.ui.screen(None)\n")
+        with self.assertRaisesRegex(RuntimeError, "LINT ui.screen was removed"):
+            self.call("ext_check", path="pkg")
+
+    def test_the_widget_skeleton_draws_components_and_its_button_works(self):
+        self.call("ext_new", name="demo", kind="widget")
+        path = self.global_root / "widgets" / "demo.py"
+        app = self.make_app(str(path), [], extra=(ROOT / ITEM,), cwd=self.project, session_id="s2")
+        drawn = app.registry.panels["demo"].render(app.context)
+        self.assertEqual(drawn.kind, "column")
+        [button] = [child for child in drawn.children if child.kind == "button"]
+        shown = []
+        with mock.patch.object(type(app.context.ui), "overlay", lambda self, text, title="": shown.append(text)):
+            button.on_event(app.context)
+        self.assertIn("/create  ask the model", shown[0])
 
     def test_ext_new_only_writes_a_name_that_fits_the_rule_and_only_below_the_extensions_folder(self):
         for name in ("../evil", "evil/../../x", "a/b", "Evil", "_hidden", ".hidden", "my-tool", "two words", "", None, 5, "x\n"):
@@ -166,7 +274,7 @@ class CreatorTest(ItemTest):
 
         self.assertEqual(set(self.module.TAGS), set(check_items.TAGS))
         for tag in check_items.TAGS:
-            source = f'"""x"""\n__version__ = "1.0"\n__api__ = "2.3"\n__tags__ = [{tag!r}]\n'
+            source = f'"""x"""\n__version__ = "1.0"\n__api__ = "3"\n__tags__ = [{tag!r}]\n'
             self.assertEqual(self.module.lint(source)[0], [], tag)
         problems, _ = self.module.lint('"""x"""\n__tags__ = ["nonsense"]\n')
         self.assertEqual(len(problems), 1)
@@ -175,7 +283,8 @@ class CreatorTest(ItemTest):
     def test_a_check_of_a_file_with_a_new_tag_passes_end_to_end(self):
         item = self.project / "gh_item.py"
         item.write_text(
-            '"""Reads PRs."""\n__version__ = "1.0"\n__api__ = "2.3"\n__tags__ = ["github"]\n\n\ndef register(minimal):\n    pass\n'
+            '"""Reads PRs."""\n__version__ = "1.0"\n__api__ = "3"\n__tags__ = ["github"]\n\n\n'
+            "def register(minimal):\n    pass\n"
         )
         report = self.call("ext_check", path="gh_item.py")
         self.assertNotIn("LINT", report)
@@ -216,17 +325,13 @@ class CreatorTest(ItemTest):
         with self.assertRaisesRegex(RuntimeError, "__api__"):
             self.call("ext_check", path="broken.py")  # relative paths are the project's
 
-    def test_ext_api_is_the_api_source_with_its_version(self):
-        out = self.call("ext_api")
-        self.assertTrue(out.startswith("# minimal extension API 2."), out[:40])
-        self.assertIn("API_VERSION", out)
-
     def test_ext_api_starts_with_the_version_then_the_conventions_then_the_source(self):
         out = self.call("ext_api")
         head, _, rest = out.partition("\n")
-        self.assertRegex(head, r"^# minimal extension API 2\.\d+$")
+        self.assertRegex(head, r"^# minimal extension API 3\.\d+$")
+        self.assertTrue(rest.startswith("# Writing for API 3 "), rest[:40])
         self.assertIn("declare_settings(DEFAULTS, SCHEMA)", rest)
-        self.assertIn("register_css", rest)
+        self.assertIn("data_dir()", rest)
         self.assertIn("read_only=True", rest)
         self.assertLess(rest.index("declare_settings"), rest.index("API_VERSION"))
 
@@ -329,10 +434,10 @@ class CreatorTest(ItemTest):
         with self.assertRaisesRegex(ValueError, "over 2000 characters .setting max_chars"):
             tool.run({"text": "x" * 2001}, app.context)
 
-    def test_ext_check_fails_on_unknown_tags_and_on_an_api_older_than_the_features_used(self):
+    def test_ext_check_fails_on_unknown_tags_and_on_api_2(self):
         self.write(
             "tagged.py",
-            '"""Tagged."""\n__version__ = "1.0"\n__api__ = "2"\n__tags__ = ["gadgets"]\n\n\n'
+            '"""Tagged."""\n__version__ = "1.0"\n__api__ = "3"\n__tags__ = ["gadgets"]\n\n\n'
             "def register(minimal):\n    pass\n",
         )
         with self.assertRaisesRegex(RuntimeError, "LINT __tags__ must be a list of marketplace tags .git ui safety"):
@@ -343,13 +448,13 @@ class CreatorTest(ItemTest):
             "def register(minimal):\n"
             '    minimal.register_panel("p", lambda ctx: "x", title="P")\n',
         )
-        with self.assertRaisesRegex(RuntimeError, r'LINT __api__ is "2" but .*register_panel\(title\).*__api__ = "2.3"'):
+        with self.assertRaisesRegex(RuntimeError, "FAIL extensions/old: .*API"):
             self.call("ext_check", path="old.py")
 
     def test_ext_check_adds_notes_for_missing_metadata_and_unschemed_settings(self):
         self.write(
             "plain.py",
-            '"""Plain."""\n__version__ = "1.0"\n__api__ = "2.3"\n\n\n'
+            '"""Plain."""\n__version__ = "1.0"\n__api__ = "3"\n\n\n'
             "def register(minimal):\n"
             '    minimal.declare_settings({"a": 1})\n'
             '    minimal.register_tool(name="t", run=lambda i, c: "x")\n'
@@ -366,7 +471,11 @@ class CreatorTest(ItemTest):
 
     def test_lint_setting_turns_the_extra_checks_off(self):
         app = self.make_app(ITEM, [], cwd=self.project, settings={"lint": False}, session_id="s2")
-        self.write("old.py", '"""Old."""\n__version__ = "1.0"\n__api__ = "2"\n__tags__ = ["nope"]\n\n\ndef register(minimal):\n    pass\n')
+        self.write(
+            "old.py",
+            '"""Old."""\n__version__ = "1.0"\n__api__ = "3"\n__tags__ = ["nope"]\n\n\n'
+            "def register(minimal):\n    pass\n",
+        )
         report = app.registry.tools["ext_check"].run({"path": "old.py"}, app.context)
         self.assertNotIn("LINT", report)
 

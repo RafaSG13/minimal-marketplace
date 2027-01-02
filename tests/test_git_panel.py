@@ -1,5 +1,5 @@
 """git_panel: the sidebar git panel's rows and settings, numstat reading, the stats thread and its disposal,
-and the real panel in a repository."""
+and the panel in a real repository."""
 
 from __future__ import annotations
 
@@ -14,11 +14,20 @@ from unittest import mock
 from types import SimpleNamespace
 
 from minimal.api import GitInfo
-from minimal.core.host import Host
-from minimal.ui.tui.app import MinimalTui
-from minimal.ui.tui.widgets import PanelView
+from minimal.core.app import ConsoleFrontend
 
-from support import ROOT, ItemTest
+from support import ROOT, ItemTest, panel_text
+
+
+class Redraws(ConsoleFrontend):
+    """A frontend that says when it was asked to redraw."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked = threading.Event()
+
+    def invalidate(self):
+        self.asked.set()
 
 
 def load_module():
@@ -35,7 +44,6 @@ def fake_extension(module, **overrides):
     calls = SimpleNamespace(
         status=[],
         panels=[],
-        widgets=[],
         logos=[],
         disposers=[],
         handlers={},
@@ -62,9 +70,6 @@ def fake_extension(module, **overrides):
                 )
             )
         ),
-        register_widget=lambda name, create, area="sidebar", **kw: calls.widgets.append(
-            (name, create, area, kw)
-        ),
         register_logo=lambda art, colors, align="center": calls.logos.append(
             (art, colors, align)
         ),
@@ -78,7 +83,7 @@ def rows(lines):
     return ["".join(p if isinstance(p, str) else p[0] for p in line) for line in lines]
 
 
-class GitPanelTest(ItemTest, unittest.IsolatedAsyncioTestCase):
+class GitPanelTest(ItemTest):
     def setUp(self):
         super().setUp()
         self.module = load_module()
@@ -356,35 +361,31 @@ class GitPanelTest(ItemTest, unittest.IsolatedAsyncioTestCase):
                 calls.disposers[0]()
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
-    async def test_ui_panel_shows_the_repository_and_its_stats(self):
+    def test_the_panel_shows_the_repository_and_asks_to_be_redrawn_when_the_stats_arrive(self):
         self.init_repo([("a.txt", "one\n")])
         env = ["git", "-C", str(self.tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run([*env, "add", "."], check=True)
         subprocess.run([*env, "commit", "-qm", "x"], check=True)
         (self.tmp / "a.txt").write_text("one\ntwo\nthree\n")
-        core = self.make_app(
+        frontend = Redraws()
+        app = self.make_app(
             "widgets/git_panel.py",
             [],
             settings={"show_project": True, "show_status": True, "refresh": 0.5},
+            frontend=frontend,
         )
-        tui = MinimalTui(Host(core))
-        async with tui.run_test() as pilot:
-            panel = None
-            for _ in range(100):
-                await pilot.pause(0.05)
-                panel = next(
-                    (p for p in tui.query(PanelView) if p.spec.name == "git_panel"),
-                    None,
-                )
-                if panel is not None and "+2" in str(panel.render()):
-                    break
-            text = str(panel.render())
-            self.assertIn("GIT", text.splitlines()[0])
-            self.assertIn(self.tmp.name, text)
-            self.assertIn("main *", text)
-            self.assertIn("M a.txt", text)
-            self.assertIn("+2 −0", text)
-            core.registry.dispose()
+        self.addCleanup(app.stop_git)
+        self.addCleanup(app.registry.dispose)
+        self.assertEqual(app.registry.panels["git_panel"].title, "GIT")
+        text = panel_text(app, "git_panel")
+        while "+2" not in text:  # drawn again only when asked, as the interface does
+            self.assertTrue(frontend.asked.wait(5), f"no redraw asked for; the panel shows {text!r}")
+            frontend.asked.clear()
+            text = panel_text(app, "git_panel")
+        self.assertIn(self.tmp.name, text)
+        self.assertIn("main *", text)
+        self.assertIn("M a.txt", text)
+        self.assertIn("+2 −0", text)
 
 
 if __name__ == "__main__":

@@ -152,7 +152,7 @@ class Process:
 
 def stop(processes, grace=2.0):
     """End ``processes`` and everything they started: SIGTERM, then SIGKILL for what is left after ``grace`` seconds."""
-    live = [p for p in processes if p.running()]
+    live = stopping = [p for p in processes if p.running()]
     for p in live:
         p.stopped = True
         p.signal(signal.SIGTERM)
@@ -163,6 +163,8 @@ def stop(processes, grace=2.0):
             time.sleep(0.05)
     for p in live:
         p.signal(signal.SIGKILL)
+    for p in stopping:  # its process id answers until it is reaped: do not ask it
+        p.ended = time.monotonic()
 
 
 def elapsed(seconds):

@@ -123,7 +123,7 @@ class ProfilesTest(ItemTest):
         changes = settings.updates[0][0]
         self.assertEqual(set(changes.values()), {None})
         self.assertIn("ui.sidebar", changes)
-        self.assertIn("ui.css", changes)
+        self.assertIn("ui.keys", changes)
 
     def test_builtins_cannot_be_overwritten_or_deleted(self):
         registry = self.loaded()

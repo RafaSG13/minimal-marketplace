@@ -111,7 +111,7 @@ def check_settings(settings):
 TOOL_TEMPLATE = '''"""__NAME__: runs `__DOC__` (crystallized from __RUNS__ runs)."""
 
 __version__ = "1.0"
-__api__ = "2"
+__api__ = "3"
 
 COMMAND = __COMMAND__
 

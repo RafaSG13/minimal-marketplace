@@ -1,5 +1,5 @@
-"""statusline_kit: the configurable status line's segments, settings validation, the message digest and the
-real status bar following a repository and a turn."""
+"""statusline_kit: the configurable status line's segments, settings validation, the message digest and both sides
+after a turn."""
 
 from __future__ import annotations
 
@@ -7,14 +7,9 @@ import importlib.util
 import unittest
 from types import SimpleNamespace
 
-from textual.widgets import Static
-
-from minimal.core.host import Host
 from minimal.providers.base import Usage
-from minimal.ui.tui.app import MinimalTui
-from minimal.ui.tui.composer import Composer
 
-from support import ROOT, ItemTest, text_reply
+from support import ROOT, ItemTest, status_text, text_reply
 
 
 def load_module():
@@ -31,7 +26,6 @@ def fake_extension(module, **overrides):
     calls = SimpleNamespace(
         status=[],
         panels=[],
-        widgets=[],
         logos=[],
         disposers=[],
         handlers={},
@@ -58,9 +52,6 @@ def fake_extension(module, **overrides):
                 )
             )
         ),
-        register_widget=lambda name, create, area="sidebar", **kw: calls.widgets.append(
-            (name, create, area, kw)
-        ),
         register_logo=lambda art, colors, align="center": calls.logos.append(
             (art, colors, align)
         ),
@@ -69,7 +60,7 @@ def fake_extension(module, **overrides):
     return calls
 
 
-class StatuslineKitTest(ItemTest, unittest.IsolatedAsyncioTestCase):
+class StatuslineKitTest(ItemTest):
     def setUp(self):
         super().setUp()
         self.module = load_module()
@@ -225,8 +216,8 @@ class StatuslineKitTest(ItemTest, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(line[1][1], "dim")
         self.assertIsNone(self.module.build_line(["title", "turns", "usage"], self.facts(), cfg))
 
-    async def test_ui_shows_both_sides_with_the_title_and_the_usage(self):
-        core = self.make_app(
+    def test_a_turn_fills_both_sides_with_the_title_and_the_usage(self):
+        app = self.make_app(
             "widgets/statusline_kit.py",
             [text_reply("done", usage=Usage(1500, 250))],
             settings={
@@ -235,20 +226,17 @@ class StatuslineKitTest(ItemTest, unittest.IsolatedAsyncioTestCase):
                 "labels": {"turn": "msg"},
             },
         )
-        tui = MinimalTui(Host(core))
-        async with tui.run_test() as pilot:
-            tui.query_one("#prompt", Composer).set_text("hi there")
-            await pilot.press("enter")
-            for _ in range(100):
-                await pilot.pause(0.05)
-                right = str(tui.query_one("#status-right", Static).render())
-                if not tui.busy and "↑1.5k ↓250" in right:
-                    break
-            left = str(tui.query_one("#status-left", Static).render())
-            self.assertIn("hi there", left)
-            self.assertIn("1 msg", right)
-            self.assertIn("↑1.5k ↓250", right)
-            core.registry.dispose()
+        status = app.registry.status
+        self.assertEqual(
+            {name: spec.side for name, spec in status.items()},
+            {"statusline_kit": "left", "statusline_kit_right": "right"},
+        )
+        self.assertEqual([status_text(app, name) for name in status], ["", ""])
+        self.run_turn(app, "hi there")
+        self.assertEqual(status_text(app, "statusline_kit"), "hi there")
+        right = status_text(app, "statusline_kit_right")
+        self.assertIn("1 msg", right)
+        self.assertIn("↑1.5k ↓250", right)
 
 
 if __name__ == "__main__":

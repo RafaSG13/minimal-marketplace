@@ -103,13 +103,13 @@ class CheckItemsGateTest(unittest.TestCase):
 
 TOMBSTONE = '''"""Retired: merged into widgets/new, install it with /ext. Remove it with /ext."""
 __version__ = "2.0"
-__api__ = "2.5"
+__api__ = "3"
 
 
 def register(minimal):
     minimal.report_problem("widgets/old is retired: merged into widgets/new, install it with /ext. Remove it with /ext.")
 '''
-LIVE = '__version__ = "1.0"\n__api__ = "2.5"\n\n\ndef register(minimal):\n    pass\n'
+LIVE = '__version__ = "1.0"\n__api__ = "3"\n\n\ndef register(minimal):\n    pass\n'
 README = """Use only these: {tags} (CI rejects any other).
 
 ## Catalogue
@@ -182,10 +182,10 @@ class GateRulesTest(unittest.TestCase):
         self.assertIn(f"missing: {self.module.TAGS[-1]}; unknown: bogus", out)
 
     def test_a_tombstone_does_more_than_report_a_problem_or_has_the_wrong_api(self):
-        self.write("widgets/old.py", TOMBSTONE.replace('"2.5"', '"2.4"').replace("minimal.report_problem(", "print(minimal.api_version()); minimal.report_problem("))
+        self.write("widgets/old.py", TOMBSTONE.replace('"3"', '"2.5"').replace("minimal.report_problem(", "print(minimal.api_version()); minimal.report_problem("))
         code, out = self.gate()
         self.assertEqual(code, 1)
-        self.assertIn('widgets/old.py: a tombstone must have __api__ = "2.5"', out)
+        self.assertIn('widgets/old.py: a tombstone must have __api__ = "3"', out)
         self.assertIn("register of a tombstone may only call minimal.report_problem(...)", out)
 
     def test_a_tombstone_message_names_its_item(self):

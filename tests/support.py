@@ -25,7 +25,7 @@ from minimal.core.app import App
 from minimal.core import session as session_mod
 from minimal.extensions import loader
 from minimal.extensions.loader import load_extensions
-from minimal.extensions.registry import Registry
+from minimal.extensions.registry import Registry, styled_line, styled_lines
 from minimal.providers.base import Reply
 from minimal.api import ProcessResult, TurnInterrupted
 from minimal.tools import process
@@ -130,6 +130,18 @@ class FakeCli:
 
     def stdin_text(self):
         return self.stdin.read_text() if self.stdin.exists() else None
+
+
+def panel_text(app, name: str) -> str:
+    """What the panel ``name`` of ``app`` shows now as plain text, checked as the interface does; ``""`` when hidden."""
+    lines = styled_lines(app.registry.panels[name].render(app.context)) or []
+    return "\n".join("".join(text for text, _ in line) for line in lines)
+
+
+def status_text(app, name: str) -> str:
+    """What the status segment ``name`` of ``app`` shows now as plain text, checked likewise; ``""`` when hidden."""
+    shown = app.registry.status[name].render(app.context)
+    return "" if shown is None else "".join(text for text, _ in styled_line(shown))
 
 
 def item_id(item: str) -> str:

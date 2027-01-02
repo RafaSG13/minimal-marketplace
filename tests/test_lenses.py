@@ -378,7 +378,7 @@ class LensesTest(ItemTest):
 
     def test_metadata(self):
         source = (ROOT / ITEM).read_text()
-        self.assertIn('__api__ = "2.4"', source)
+        self.assertIn('__api__ = "3"', source)
         self.assertIn('__tags__ = ["context"]', source)
 
 

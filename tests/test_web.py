@@ -215,8 +215,8 @@ class WebSearchTest(ItemTest):
 
     def test_the_query_is_encoded_and_a_count_above_the_api_limit_is_cut_to_20(self):
         self.use()
-        _, request, _, _ = self.searching(query=" textual docs ", count=50)
-        self.assertEqual(request.full_url, "https://api.search.brave.com/res/v1/web/search?q=textual+docs&count=20")
+        _, request, _, _ = self.searching(query=" python docs ", count=50)
+        self.assertEqual(request.full_url, "https://api.search.brave.com/res/v1/web/search?q=python+docs&count=20")
 
     def test_count_max_count_and_the_schema_follow_the_settings(self):
         tool = self.use(count=3, max_count=7)

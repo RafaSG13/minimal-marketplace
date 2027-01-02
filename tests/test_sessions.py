@@ -111,7 +111,7 @@ class SessionsTest(ItemTest):
     def test_it_replaces_the_built_in_command_and_registers_nothing_else(self):
         registry, errors = self.load(ITEM)
         self.assertEqual((errors, sorted(registry.commands)), ([], ["sessions"]))
-        self.assertEqual((registry.panels, registry.widgets), ({}, {}))
+        self.assertEqual((registry.panels, registry.status), ({}, {}))
         core = self.app()
         self.assertIn("pick a saved session", core.commands()["sessions"].description)
         self.assertIn("sessions", core.registry.builtin_commands)  # the original is still there to hand over to

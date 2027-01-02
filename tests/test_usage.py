@@ -1,5 +1,5 @@
 """usage: the gauge line, where the window comes from, the digest priced per model, settings validation, panel and
-cost segment registration and the real panel after a turn."""
+cost segment registration and both after real turns."""
 
 from __future__ import annotations
 
@@ -7,15 +7,9 @@ import importlib.util
 import unittest
 from types import SimpleNamespace
 
-from textual.widgets import Static
-
-from minimal.core.host import Host
 from minimal.providers.base import Usage
-from minimal.ui.tui.app import MinimalTui
-from minimal.ui.tui.composer import Composer
-from minimal.ui.tui.widgets import PanelView
 
-from support import ROOT, ItemTest, text_reply
+from support import ROOT, ItemTest, panel_text, status_text, text_reply
 
 
 def load_module():
@@ -59,7 +53,7 @@ def event(model, inp, out=10, read=0, write=0, ctx=None):
     }
 
 
-class UsageTest(ItemTest, unittest.IsolatedAsyncioTestCase):
+class UsageTest(ItemTest):
     def setUp(self):
         super().setUp()
         self.module = load_module()
@@ -330,40 +324,26 @@ class UsageTest(ItemTest, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls.panels[0].render(self.ctx(tokens=None))[0]), 1)
         self.assertEqual(rows(calls.panels[0].render(self.ctx(tokens=None)))[0], "5000 requests")
 
-    # --- real UI ---
+    # --- real turns ---
 
-    async def test_ui_panel_and_cost_segment_follow_the_session_and_a_model_switch(self):
-        core = self.make_app(
+    def test_panel_and_cost_segment_follow_the_session_and_a_model_switch(self):
+        app = self.make_app(
             "widgets/usage.py",
             [text_reply("done", usage=Usage(1_000_000, 0)), text_reply("again", usage=Usage(1_000_000, 0))],
             settings={"cost_side": "left", "title": "SPEND", "limits": {"claude": 400_000}},
         )
-        core.model = "claude-sonnet-5-5"
-        tui = MinimalTui(Host(core))
-        async with tui.run_test() as pilot:
-            tui.query_one("#prompt", Composer).set_text("hi")
-            await pilot.press("enter")
-            for _ in range(100):
-                await pilot.pause(0.05)
-                left = str(tui.query_one("#status-left", Static).render())
-                if not tui.busy and "≈$2.00" in left:
-                    break
-            self.assertIn("≈$2.00", left)
-            panel = next(p for p in tui.query(PanelView) if p.spec.name == "usage")
-            text = str(panel.render())
-            self.assertIn("SPEND", text.splitlines()[0])
-            self.assertIn("1 requests", text)
-            self.assertIn("≈ $2.00", text)
-            self.assertIn("/400k", text)  # the gauge is in the same panel
-            core.model = "claude-opus-5"  # switch: the next request costs 5.0 per million input
-            tui.query_one("#prompt", Composer).set_text("more")
-            await pilot.press("enter")
-            for _ in range(100):
-                await pilot.pause(0.05)
-                left = str(tui.query_one("#status-left", Static).render())
-                if not tui.busy and "≈$7.00" in left:
-                    break
-            self.assertIn("≈$7.00", left)
+        app.model = "claude-sonnet-5-5"
+        self.assertEqual(app.registry.status["cost"].side, "left")
+        self.assertEqual(app.registry.panels["usage"].title, "SPEND")
+        self.run_turn(app, "hi")
+        self.assertEqual(status_text(app, "cost"), "≈$2.00")
+        text = panel_text(app, "usage")
+        self.assertIn("1 requests", text)
+        self.assertIn("≈ $2.00", text)
+        self.assertIn("/400k", text)  # the gauge is in the same panel
+        app.model = "claude-opus-5"  # switch: the next request costs 5.0 per million input
+        self.run_turn(app, "more")
+        self.assertEqual(status_text(app, "cost"), "≈$7.00")
 
 
 if __name__ == "__main__":

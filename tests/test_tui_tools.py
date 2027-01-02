@@ -1,7 +1,7 @@
 """tui_tools: the new presets, /edit, and the note that tells the model what a tool changed.
 
-Launching, the chooser, git notes, key bindings, layered settings and the real terminal UI are covered as well; fake
-executables stand in for the real programs.
+Launching, the chooser, git notes, key bindings and layered settings are covered as well; fake executables stand in for
+the real programs.
 """
 
 from __future__ import annotations
@@ -22,8 +22,6 @@ from minimal.core.host import Host
 from minimal.core.session import Session
 from minimal.extensions.registry import Registry
 from minimal.ui.commands import register_builtin_commands
-from minimal.ui.tui.app import MinimalTui
-from minimal.ui.tui.composer import Composer
 from support import ROOT, ItemTest, RecordingProvider, have, text_reply
 
 ITEM = "extensions/tui_tools.py"
@@ -822,94 +820,63 @@ class BadSettingsTest(ToolsTest):
         self.assertNotIn("Failed", app.reload_summary())
 
 
-class TuiTest(ToolsTest, unittest.IsolatedAsyncioTestCase):
-    """Through the real terminal UI: a tool's command suspends it, a plain command does not."""
+class InterfaceTest(ToolsTest):
+    """What the interface goes by: ``terminal`` commands and keys run with it suspended, the others do not, and what a
+    tool has to say outlives the suspension."""
 
-    async def submit(self, pilot, text):
-        pilot.app.query_one("#prompt", Composer).set_text(text)
-        await pilot.press("enter")
-
-    async def wait_until(self, pilot, condition):
-        for _ in range(100):
-            await pilot.pause(0.05)
-            if condition():
-                return
-        self.fail("timed out")
-
-    async def run_ui(self, body, settings=None):
+    def start(self, settings=None):
         self.install("btop", "lazygit", "yazi")
-        app = self.make(settings)
-        suspended = []
+        return self.make(settings)
 
-        @contextlib.contextmanager
-        def suspend(self_):
-            suspended.append(True)
-            yield
+    def test_the_tool_command_takes_the_terminal_and_tui_does_not(self):
+        app = self.start()
+        host = Host(app)
+        self.assertFalse(host.command("tui").terminal)
+        self.assertIn("Terminal tools", self.run_command(app, "/tui"))
+        self.assertEqual(self.runs(), [])
+        os.environ["FAKE_EXIT"] = "2"
+        self.assertTrue(host.command("btop").terminal)
+        printed = self.run_command(app, "/btop --x")
+        self.assertEqual(self.runs()[0]["args"], ["--x"])
+        # what a terminal command prints is gone when the interface returns: the report is a block that stays
+        self.assertEqual(printed, "")
+        self.assertEqual(self.reports(), [("btop exited with status 2.", "output")])
+        self.assertEqual(self.notices(), [])
 
-        tui = MinimalTui(Host(app))
-        with mock.patch.object(MinimalTui, "suspend", suspend):
-            async with tui.run_test() as pilot:
-                await body(tui, pilot, app, suspended)
+    def test_tui_name_ends_up_in_a_command_that_takes_the_terminal_too(self):
+        app = self.start()
+        self.run_command(app, "/tui lazygit log")
+        self.frontend.queued.assert_called_once_with()  # the interface runs the queued line as if it was typed
+        line = app.take_queued()
+        self.assertEqual(line, "/lazygit log")
+        self.assertTrue(Host(app).command("lazygit").terminal)
+        self.run_command(app, line)
+        (run,) = self.runs()
+        self.assertEqual(run["args"], ["-p", str(self.project), "log"])
 
-    @staticmethod
-    def outputs(tui):
-        return " ".join(str(block.render()) for block in tui.query(".output"))
+    def test_the_key_takes_the_terminal_and_runs_the_tool_directly(self):
+        app = self.start({"tools": {"lazygit": {"key": "ctrl+g"}}})
+        os.environ["FAKE_EXIT"] = "4"
+        spec = app.registry.keybindings["ctrl+g"]
+        self.assertTrue(spec.terminal)
+        spec.run(app.context)
+        (run,) = self.runs()
+        self.assertEqual(run["args"], ["-p", str(self.project)])
+        self.assertEqual(self.reports(), [("lazygit exited with status 4.", "output")])
+        self.assertIsNone(app.take_queued())
 
-    async def test_the_tool_command_suspends_the_interface_and_tui_does_not(self):
-        async def body(tui, pilot, app, suspended):
-            await pilot.pause(0.1)
-            await self.submit(pilot, "/tui")
-            await self.wait_until(pilot, lambda: not tui.busy)
-            self.assertEqual((suspended, self.runs()), ([], []))
-            self.assertIn("Terminal tools", self.outputs(tui))
-            os.environ["FAKE_EXIT"] = "2"
-            await self.submit(pilot, "/btop --x")
-            await self.wait_until(pilot, lambda: not tui.busy and self.runs())
-            self.assertEqual(suspended, [True])
-            self.assertEqual(self.runs()[0]["args"], ["--x"])
-            # what a terminal command prints is gone when the interface returns: the report is a block that stays
-            await self.wait_until(pilot, lambda: "btop exited with status 2." in self.outputs(tui))
-            self.assertEqual(list(tui._notifications), [])
-
-        await self.run_ui(body)
-
-    async def test_tui_name_ends_up_suspending_the_interface_too(self):
-        async def body(tui, pilot, app, suspended):
-            await pilot.pause(0.1)
-            await self.submit(pilot, "/tui lazygit log")
-            await self.wait_until(pilot, lambda: self.runs() and not tui.busy)
-            self.assertEqual(suspended, [True])
-            self.assertEqual(self.runs()[0]["args"], ["-p", str(self.project), "log"])
-
-        await self.run_ui(body)
-
-    async def test_the_key_runs_the_tool_directly_under_the_suspended_interface(self):
-        async def body(tui, pilot, app, suspended):
-            await pilot.pause(0.1)
-            os.environ["FAKE_EXIT"] = "4"
-            await pilot.press("ctrl+g")
-            await self.wait_until(pilot, lambda: self.runs() and not tui.busy)
-            self.assertEqual(suspended, [True])
-            self.assertEqual(self.runs()[0]["args"], ["-p", str(self.project)])
-            await self.wait_until(pilot, lambda: "lazygit exited with status 4." in self.outputs(tui))
-            self.assertIsNone(app.take_queued())
-
-        await self.run_ui(body, {"tools": {"lazygit": {"key": "ctrl+g"}}})
-
-    async def test_what_yazi_picked_lands_in_the_prompt_box_after_the_resume(self):
-        async def body(tui, pilot, app, suspended):
-            await pilot.pause(0.1)
-            composer = tui.query_one("#prompt", Composer)
-            composer.set_text("look at")
-            os.environ["FAKE_CHOOSE"] = f"{self.project / 'a.txt'} {self.project / 'sub' / 'b.py'}"
-            await pilot.press("alt+y")
-            await self.wait_until(pilot, lambda: self.runs() and not tui.busy)
-            self.assertEqual(suspended, [True])
-            await self.wait_until(pilot, lambda: "yazi chose 2 paths: added to your message" in self.outputs(tui))
-            self.assertEqual(composer.text, "look at @a.txt @sub/b.py ")
-            self.assertEqual(app.messages, [])
-
-        await self.run_ui(body, {"tools": {"yazi": {"key": "alt+y"}}})
+    def test_what_yazi_picked_with_its_key_lands_in_the_prompt_box(self):
+        app = self.start({"tools": {"yazi": {"key": "alt+y"}}})
+        self.draft = "look at"
+        os.environ["FAKE_CHOOSE"] = f"{self.project / 'a.txt'} {self.project / 'sub' / 'b.py'}"
+        spec = app.registry.keybindings["alt+y"]
+        self.assertTrue(spec.terminal)
+        spec.run(app.context)
+        self.assertEqual(len(self.runs()), 1)
+        ((text, _),) = self.reports()
+        self.assertIn("yazi chose 2 paths: added to your message", text)
+        self.assertEqual(self.draft, "look at @a.txt @sub/b.py ")
+        self.assertEqual(app.messages, [])
 
 
 if __name__ == "__main__":

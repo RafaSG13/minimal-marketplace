@@ -92,11 +92,11 @@ class ModelPickerTest(ItemTest, unittest.TestCase):
 
     def test_disabled_registers_no_command(self):
         registry, errors = self.load(ITEM, enabled=False)
-        self.assertEqual((errors, registry.widgets, "model" in registry.commands), ([], {}, False))
+        self.assertEqual((errors, registry.panels, "model" in registry.commands), ([], {}, False))
 
-    def test_it_registers_a_command_and_no_widget(self):
+    def test_it_registers_a_command_and_no_panel(self):
         registry, errors = self.load(ITEM)
-        self.assertEqual((errors, registry.widgets, "model" in registry.commands), ([], {}, True))
+        self.assertEqual((errors, registry.panels, "model" in registry.commands), ([], {}, True))
 
     def test_model_completion_offers_favourites_the_current_model_and_the_last_list(self):
         registry, _ = self.load(ITEM, favourites=["zeta"], hide=["^llama"])

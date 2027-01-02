@@ -1,5 +1,5 @@
-"""Theme items: every single-palette theme and accessible_themes register readable, overridable palettes, load into the
-TUI, and pass the contrast gate of scripts/check_items.py."""
+"""Theme items: every single-palette theme and accessible_themes register readable, overridable palettes, can be the
+current theme, and pass the contrast gate of scripts/check_items.py."""
 
 from __future__ import annotations
 
@@ -7,11 +7,9 @@ import unittest
 from pathlib import Path
 
 from minimal import config
-from minimal.core.host import Host
+from minimal.core.app import ConsoleFrontend
 from minimal.extensions.loader import load_extensions
 from minimal.extensions.registry import THEME_COLORS, Registry
-from minimal.ui.tui import theme as tui_theme
-from minimal.ui.tui.app import MinimalTui
 
 from support import ROOT, ItemTest
 
@@ -276,23 +274,28 @@ class BundledThemesTest(ItemTest):
 
 
 
-class ThemesInTheTuiTest(ItemTest, unittest.IsolatedAsyncioTestCase):
-    async def test_every_theme_builds_and_each_can_be_selected_in_the_running_ui(self):
-        paths = [*THEME_FILES, ROOT / "themes" / "accessible_themes.py"]
-        core = self.make_app("themes/dracula.py", [])
-        for path in paths:
-            core.registry.themes.update(load_one(self.tmp, path)[0].themes)
-        tui = MinimalTui(Host(core))
-        async with tui.run_test() as pilot:
-            for name in core.registry.themes:
-                with self.subTest(theme=name):
-                    tui.register_theme(tui_theme.available(core.registry.themes)[name])
-                    tui.theme = name
-                    await pilot.pause()
-                    self.assertEqual(tui.theme, name)
-                    shown = rgb(tui.theme_variables["accent"].lower())  # Textual rounds a channel by one at most
-                    for got, want in zip(shown, rgb(core.registry.themes[name].colors["accent"])):
-                        self.assertLessEqual(abs(got - want), 1)
+class Themed(ConsoleFrontend):
+    """A frontend that shows the theme ``name``."""
+
+    name = None
+
+    def theme_name(self):
+        return self.name
+
+
+class CurrentThemeTest(ItemTest):
+    def test_all_themes_load_together_and_each_can_be_the_current_one_with_its_own_colours(self):
+        first, *others = [*THEME_FILES, ROOT / "themes" / "accessible_themes.py"]
+        frontend = Themed()
+        app = self.make_app(str(first), [], extra=others, frontend=frontend)
+        expected = {name for path in THEME_FILES for name in names_of(path)} | {"high_contrast_dark", "high_contrast_light"}
+        self.assertEqual(set(app.registry.themes), expected)
+        for name, spec in app.registry.themes.items():
+            with self.subTest(theme=name):
+                frontend.name = name
+                current = app.context.theme
+                self.assertEqual((current.name, current.dark), (name, spec.dark))
+                self.assertEqual(current.colors, {key: color.lower() for key, color in spec.colors.items()})
 
 
 class AccessibleThemesTest(ItemTest):

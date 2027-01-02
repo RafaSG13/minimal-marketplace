@@ -12,7 +12,7 @@
 
 Extensions, tools, widgets and themes for [minimal](https://github.com/RafaSG13/Minimal), the terminal coding-agent harness. This is minimal's default marketplace: `/ext` lists it out of the box.
 
-Requires minimal 1.1 or later: the catalogue targets extension API 2.6. An item written for a newer API than your minimal provides is not offered as is: `/ext` installs the newest older version of it that your minimal can run, so an older minimal gets the newest version written for its API. Themes also take per-colour `overrides`.
+Requires minimal 2.0 or later: the catalogue targets extension API 3.0. An item written for a newer API than your minimal provides is not offered as is: `/ext` installs the newest older version of it that your minimal can run, so an older minimal gets the newest version written for its API. Themes also take per-colour `overrides`.
 
 ## Layout
 
@@ -29,7 +29,7 @@ Each category holds `<name>.py` files or `<name>/` package folders. `/ext` lists
 
 ## Use
 
-Install minimal, which includes the Textual terminal UI:
+Install minimal, terminal UI included:
 
 ```bash
 uv tool install mnml-agent
@@ -61,7 +61,7 @@ The paths below are the marketplace folders.
 | `claude_subscription` | `extensions/claude_subscription.py` | The `claude` provider: a Claude Pro/Max subscription through a browser login instead of an API key (`minimal --login claude`). Thinking and pictures work as with `anthropic`, and it knows the `claude-` context windows; default model and windows are settings. Moves a login kept by an older minimal. |
 | `compact` | `extensions/compact.py` | Summarises the history into a new session when the context reaches a threshold (a token count or a fraction of the model's window), also in the middle of a long turn; adds `/compact`. Exchanges kept, summary prompt, model, reasoning effort and toasts are settings; `auto` false leaves only `/compact`. |
 | `cost_budget` | `extensions/cost_budget.py` | Session budget in USD: prices each model response (the `usage` price table plus your `prices`), warns once at `warn_at` of the limit and stops further model requests when it is reached; `/budget [<usd>\|off]` shows the spend and changes the limit for the session. Models without a price are not counted and are named. |
-| `creator` | `extensions/creator.py` | Has the model create extensions, tools, widgets and themes: 2.3 skeletons (settings with schema, titles, keys), the API source and conventions, validation with a lint for API and tags, version bumps, removal, a catalogue row for publishing, and `/create <kind> <name> [description]`. |
+| `creator` | `extensions/creator.py` | Has the model create extensions, tools, widgets and themes: API 3 skeletons (settings with schema, panels of components, a folder with `ui.tsx`), the API source and conventions, validation with a lint for API and tags, version bumps, removal, a catalogue row for publishing, and `/create <kind> <name> [description]`. |
 | `crystallize` | `extensions/crystallize.py` | Turns commands the model runs again and again into tools, and the calls you deny into `AGENTS.md` rules (`/crystallize`); thresholds, rules file and wording are settings; the generated tools ask before they run (allow them in `permissions.allow` to skip). |
 | `hooks` | `extensions/hooks.py` | Runs your shell commands on events: the `hooks` setting lists `{event, command, match?, timeout?}` entries for `tool_call`, `tool_result`, `turn_start`, `turn_end` and `session_start`. A command gets the event as JSON on stdin and `MINIMAL_EVENT`, `MINIMAL_SESSION_ID` and `MINIMAL_TOOL` in its environment, and runs through `ctx.run_process` (so `sandbox` applies). A `tool_call` hook is a guard that fails closed: exit 0 allows, anything else (or a timeout) blocks and tells the model the last line of stderr; the other events only warn. A project's hooks apply after `/trust`. `/hooks` lists them and how each last ended. |
 | `ledger` | `extensions/ledger.py` | A sidebar panel of the heaviest tool results in the context, flagging stale reads; `/prune` drops the ones you pick and continues in a new session. |
@@ -161,7 +161,7 @@ An item lives in `<category>/`. Each item is either a single `<name>.py` file or
 | `extensions/` | general extensions (commands, providers, hooks, …)           | `~/.minimal/extensions/`                        |
 | `themes/`     | colour themes (`minimal.register_theme`)                     | `~/.minimal/extensions/themes/`                 |
 | `tools/`      | tools for the model (`minimal.register_tool`)                | `~/.minimal/extensions/tools/`                  |
-| `widgets/`    | interface components, panels and header logos (`minimal.register_widget`, `minimal.register_panel`, `minimal.register_logo`) | `~/.minimal/extensions/widgets/` |
+| `widgets/`    | interface components, panels and header logos (`minimal.register_panel`, `minimal.component`, `minimal.register_logo`) | `~/.minimal/extensions/widgets/` |
 
 Installing keeps the category folder: `widgets/callouts.py` becomes `~/.minimal/extensions/widgets/callouts.py`, id `widgets/callouts`.
 
@@ -171,6 +171,7 @@ widgets/
   my_panel/               a package item
     __init__.py           docstring, __version__, __api__, register(minimal)
     render.py             helper module
+    ui.tsx                React components, only if it needs them
 ```
 
 The category only groups items: any item may register anything. A folder and a file with the same name (`x.py` and `x/`) must not both exist in one category.
@@ -180,7 +181,7 @@ The category only groups items: any item may register anything. A folder and a f
 - **Name:** the file or folder name. Lowercase letters, digits and `_`, not starting with `_`. Unique within its folder. The extension id is `<name>` in `extensions/`, else `<category>/<name>` (e.g. `widgets/usage`).
 - **Description:** the first line of the module docstring (required; `__init__.py` for packages).
 - **Version:** a top-level `__version__ = "1.0"` string (required). Bump it on every change so installed copies are offered the update.
-- **API:** a top-level `__api__ = "2"` string (required): the [minimal API version](https://github.com/RafaSG13/Minimal/blob/main/docs/extensions.md#api-versions) the item is written for. `"2"` runs on any 2.x, `"2.1"` on 2.1 or a later 2.x. minimal does not load an item without it, or one written for another major version, and `/ext` does not install it.
+- **API:** a top-level `__api__ = "3"` string (required): the [minimal API version](https://github.com/RafaSG13/Minimal/blob/main/docs/extensions.md#api-versions) the item is written for. `"3"` runs on any 3.x, `"3.1"` on 3.1 or a later 3.x. minimal does not load an item without it, or one written for another major version, and `/ext` does not install it.
 - **Dependencies:** an optional top-level `__dependencies__ = ["termaid>=0.12"]` listing the third-party packages the item imports. `/ext` offers to install the missing ones, and CI installs them before checking the item.
 - **Tags:** an optional top-level `__tags__ = ["git", "ui"]`: keywords that `/ext search` and the model's `ext_search` match besides the name and description. Use only these: `git`, `ui`, `safety`, `context`, `agents`, `provider`, `theme`, `diagnostics`, `workflow`, `docker`, `files`, `github`, `search`, `integration`, `sandbox` (CI rejects any other).
 - The item must define a top-level `register(minimal)` function. Import only from `minimal.api`; everything else in minimal is internal.
@@ -193,14 +194,24 @@ A theme needs only `background`, `foreground` and `accent`; minimal derives the 
 """Ocean: deep blue dark theme."""
 
 __version__ = "1.0"
-__api__ = "2"
+__api__ = "3"
 
 
 def register(minimal):
     minimal.register_theme("ocean", dark=True, background="#0b1622", foreground="#d0e4f5", accent="#4fc3f7")
 ```
 
-See minimal's [`extensions/example.py`](https://github.com/RafaSG13/Minimal/blob/main/extensions/example.py) for tools, commands, event hooks and widgets, and its [extension guide](https://github.com/RafaSG13/Minimal/blob/main/docs/extensions.md) for the full API.
+See minimal's [`extensions/example.py`](https://github.com/RafaSG13/Minimal/blob/main/extensions/example.py) for tools, commands, event hooks and panels, and its [extension guide](https://github.com/RafaSG13/Minimal/blob/main/docs/extensions.md) for the full API.
+
+### Panels and `ui.tsx`
+
+A panel is Python: `@minimal.panel()` on a function that returns styled text or the components of `minimal.api.ui` (tables, charts, progress bars, buttons, grids, Markdown, code, diffs). Use that first. An item that needs more is a package folder with a `ui.tsx`, whose exported React components it returns with `minimal.component(name, props, on_event)`:
+
+- Python keeps the data and decides; `ui.tsx` only draws its props and calls `send(value)`.
+- It imports `react`, `minimal/ui` and the folder's own `.ts` and `.tsx` files, nothing from npm. There is no build step.
+- `/trust` and the scan before a global install read it like the Python files.
+
+A complete example is in the [extension guide](https://github.com/RafaSG13/Minimal/blob/main/docs/extensions.md#drawing-with-react-uitsx); here, [`widgets/agent_monitor`](widgets/agent_monitor/) has a full-screen view with keys and [`widgets/logo`](widgets/logo/) an animated header. To check the types as CI does, run `npm install` in `ui/` of a [minimal](https://github.com/RafaSG13/Minimal) checkout and `python3 scripts/check_tsx.py <folder>` in the checkout.
 
 ### Settings
 
@@ -221,8 +232,8 @@ Unknown keys and values of the wrong type are reported on reload and the default
 
 ### Good practice
 
-- **Keep state out of the repository.** Save an item's own files under `minimal.data_dir()` (API 1.1), a private folder per project outside the working tree. A file under the project's `.minimal/` can be committed, so a repository could ship it pre-filled.
-- **Clean up.** Stop the threads, timers and subprocesses you start in an `minimal.on_dispose(fn)` callback (API 1.1); otherwise every `/reload` leaks them.
+- **Keep state out of the repository.** Save an item's own files under `minimal.data_dir()`, a private folder per project outside the working tree. A file under the project's `.minimal/` can be committed, so a repository could ship it pre-filled.
+- **Clean up.** Stop the threads, timers and subprocesses you start in an `minimal.on_dispose(fn)` callback; otherwise every `/reload` leaks them.
 - **Fail clearly.** Errors raised by a tool go back to the model as an error result, so say what went wrong and how to fix it.
 
 ## Contributing

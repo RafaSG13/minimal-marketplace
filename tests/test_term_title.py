@@ -1,17 +1,12 @@
 """term_title: the title reaches only a terminal, carries no control characters from model or tool text, and is restored."""
 
 import importlib.util
-import re
-import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from minimal.core.app import ConsoleFrontend
-from minimal.core.host import Host
-from minimal.ui.tui.app import MinimalTui
-from minimal.ui.tui.composer import Composer
 from support import ROOT, ItemTest, text_reply
 
 ITEM = "extensions/term_title.py"
@@ -54,7 +49,7 @@ def load_module(path):
     return module
 
 
-class TermTitleTest(ItemTest, unittest.IsolatedAsyncioTestCase):
+class TermTitleTest(ItemTest):
     def setUp(self):
         super().setUp()
         self.module = load_module(ROOT / ITEM)
@@ -254,34 +249,25 @@ class TermTitleTest(ItemTest, unittest.IsolatedAsyncioTestCase):
         title.show(self.plain_ctx(ui=ui), "idle")  # the first attempt never reached a terminal
         self.assertEqual(ui.titles, ["minimal: p [idle]"])
 
-    async def test_ui_sends_working_while_a_turn_runs_idle_after_and_restores_on_exit(self):
-        sent = []
-        core = self.make_app(
-            ITEM, [text_reply("done")], settings={"template": "{prefix}: {project} {model} [{state}]"}
+    def test_a_real_turn_says_working_while_it_runs_idle_after_and_the_title_is_restored_on_exit(self):
+        frontend = Recorder()
+        app = self.make_app(
+            ITEM,
+            [text_reply("done")],
+            settings={"template": "{prefix}: {project} {model} [{state}]"},
+            frontend=frontend,
         )
-        core.provider_name = "fake"
-        tui = MinimalTui(Host(core))
-        real = mock.MagicMock()
-        real.isatty.return_value = True
-        with mock.patch("textual.drivers.headless_driver.HeadlessDriver.write", lambda driver, data: sent.append(data)):
-            async with tui.run_test() as pilot:
-                tui.query_one("#prompt", Composer).set_text("hi")
-                await pilot.press("enter")
-                for _ in range(100):
-                    await pilot.pause(0.05)
-                    if not tui.busy:
-                        break
-        written = "".join(sent)
-        titles = re.findall("\x1b\\]0;([^\x07]*)\x07", written)
-        project = Path(core.cwd).name
-        self.assertEqual(written.index(PUSH) + len(PUSH), written.index("\x1b]0;minimal:"))  # saved right before our first title
-        self.assertEqual(written.count(PUSH), 1)
-        self.assertIn(f"minimal: {project} m [working]", titles)
-        self.assertEqual(titles[-1], f"minimal: {project} m [idle]")
-        self.assertLess(titles.index(f"minimal: {project} m [working]"), len(titles) - 1)
-        with mock.patch.object(sys, "__stdout__", real), mock.patch.object(sys, "stdout", real):
-            core.shutdown()  # the UI has exited: the saved title goes back through the real terminal
-        real.write.assert_called_once_with(POP)
+        during = []
+        stream = app.provider.stream
+        app.provider.stream = lambda **kw: (during.extend(frontend.writes), stream(**kw))[1]
+        app.begin()
+        self.run_turn(app, "hi")
+        title = f"minimal: {self.project(app)} m [{{}}]"
+        idle, working = OSC.format(title.format("idle")), OSC.format(title.format("working"))
+        self.assertEqual(during, [PUSH + idle, working])  # what the terminal had when the model was asked
+        self.assertEqual(frontend.writes, [PUSH + idle, working, idle])
+        app.shutdown()
+        self.assertEqual(frontend.writes[3:], [POP])
 
 
 if __name__ == "__main__":

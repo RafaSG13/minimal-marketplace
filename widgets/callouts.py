@@ -6,8 +6,8 @@ import textwrap
 
 from minimal.api import styled_line
 
-__version__ = "1.5"
-__api__ = "2.3"
+__version__ = "1.6"
+__api__ = "3"
 __tags__ = ["ui"]
 
 KINDS = {

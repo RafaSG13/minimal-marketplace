@@ -18,8 +18,8 @@ import stat as statmod
 import subprocess
 import time
 
-__version__ = "1.1"
-__api__ = "2.4"
+__version__ = "1.2"
+__api__ = "3"
 __tags__ = ["files"]
 
 DEFAULTS = {

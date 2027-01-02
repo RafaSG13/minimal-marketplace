@@ -2,12 +2,10 @@
 
 import re
 
-from minimal.api import WIDGET_AREAS
-from textual.content import Content
-from textual.widgets import Static
+from minimal.api import WIDGET_AREAS, ui
 
-__version__ = "2.0"
-__api__ = "2.4"
+__version__ = "2.1"
+__api__ = "3"
 __tags__ = ["ui"]
 
 DEFAULT_COLORS = {
@@ -39,8 +37,8 @@ SCHEMA = {
     "enabled": {"description": "Show the minimap; false registers nothing."},
     "title": {"description": "Heading above the map (empty: no heading)."},
     "area": {"description": "Where the map goes by default (/ui move changes it).", "enum": list(WIDGET_AREAS)},
-    "order": {"description": "Position among the widgets of the area (lower first)."},
-    "cols": {"description": "Cells per row; each cell is two columns wide.", "min": 1, "max": 40},
+    "order": {"description": "Position among the panels of the area (lower first)."},
+    "cols": {"description": "Cells per row; each cell takes two columns.", "min": 1, "max": 40},
     "glyph": {"description": "One character drawn for each block."},
     "max_rows": {"description": "Most rows drawn, the newest messages (0: no limit, the map grows with the session).", "min": 0},
     "colors": {
@@ -93,57 +91,13 @@ def check(settings) -> None:
         raise ValueError("glyph must be one printable character")
 
 
-class TranscriptMinimap(Static):
-    DEFAULT_CSS = "TranscriptMinimap { padding: 0 1; margin-bottom: 1; height: auto; }"
-
-    def __init__(self, settings):
-        super().__init__()
-        self.settings = settings
-        self.kind_colors = merge_colors(settings["colors"])
-        self.cell = settings["glyph"] + " "
-        self.display = False
-        self.ctx = None
-        self._count = 0
-        self._kinds: list[str] | None = None
-        self._first = 0
-
-    def refresh_state(self, ctx):
-        self._draw(ctx)
-
-    def refresh_live(self, ctx, event):
-        self._draw(ctx)
-
-    def _draw(self, ctx):
-        self.ctx = ctx
-        messages = list(ctx.messages)
-        if not messages:
-            self._kinds = None
-            self._count = 0
-            self.display = False
-            return
-        kinds = [kind(m, i == len(messages) - 1) for i, m in enumerate(messages)]
-        if kinds == self._kinds:
-            return
-        self._kinds = kinds
-        self._count = len(kinds)
-        cols = self.settings["cols"]
-        rows = self.settings["max_rows"]
-        # With a row limit, the first message drawn starts a row, so the cells keep their columns as the session grows.
-        self._first = -(-max(0, len(kinds) - rows * cols) // cols) * cols if rows else 0
-        shown = kinds[self._first :]
-        lines = [Content.assemble((f"{len(kinds)} messages", "$dim"))]
-        for start in range(0, len(shown), cols):
-            lines.append(Content.assemble(*((self.cell, self.kind_colors[k]) for k in shown[start : start + cols])))
-        self.update(Content("\n").join(lines))
-        self.display = True
-
-    def on_click(self, event):
-        off = event.get_content_offset(self)
-        if off is None or off.y == 0 or self.ctx is None:
-            return
-        i = self._first + (off.y - 1) * self.settings["cols"] + off.x // len(self.cell)
-        if 0 <= i < self._count:
-            self.ctx.transcript.scroll_to(i)
+def cells(messages: list[dict], settings, colors: dict[str, str]) -> tuple[int, list[tuple[str, str]]]:
+    """``(first, cells)``: a styled glyph per message from the message number ``first`` on."""
+    cols, rows = settings["cols"], settings["max_rows"]
+    # With a row limit, the first message drawn starts a row, so the cells keep their columns as the session grows.
+    first = -(-max(0, len(messages) - rows * cols) // cols) * cols if rows else 0
+    last = len(messages) - 1
+    return first, [(settings["glyph"], colors[kind(m, i == last)]) for i, m in enumerate(messages[first:], first)]
 
 
 def register(minimal):
@@ -151,9 +105,19 @@ def register(minimal):
     if not settings["enabled"]:
         return
     check(settings)
-    minimal.register_widget(
+    colors = merge_colors(settings["colors"])
+
+    def draw(ctx):
+        messages = list(ctx.messages)
+        if not messages:
+            return None
+        first, drawn = cells(messages, settings, colors)
+        grid = ui.grid(drawn, settings["cols"], lambda ctx, index: ctx.transcript.scroll_to(first + index))
+        return ui.column((f"{len(messages)} messages", "dim"), grid)
+
+    minimal.register_panel(
         "transcript_minimap",
-        lambda ctx: TranscriptMinimap(settings),
+        draw,
         area=settings["area"],
         order=settings["order"],
         title=settings["title"] or None,

@@ -37,8 +37,8 @@ from pathlib import Path
 
 from minimal.api import REASONING_EFFORTS, TurnInterrupted
 
-__version__ = "1.0"
-__api__ = "2.6"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["agents", "workflow"]
 
 TOOL = "agent"

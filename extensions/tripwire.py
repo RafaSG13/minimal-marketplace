@@ -12,8 +12,8 @@ set the timeout, how much output is kept, a debounce, the notes the model sees,
 progress and failure notices, and the panel.
 """
 
-__version__ = "2.11"
-__api__ = "2.6"
+__version__ = "2.12"
+__api__ = "3"
 __tags__ = ["safety", "diagnostics"]
 
 import hashlib

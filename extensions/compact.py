@@ -24,8 +24,8 @@ import sys
 
 from minimal.api import REASONING_EFFORTS, TurnInterrupted
 
-__version__ = "2.6"
-__api__ = "2.4"
+__version__ = "2.7"
+__api__ = "3"
 __tags__ = ["context", "workflow"]
 
 COMPACT_AT = 100_000

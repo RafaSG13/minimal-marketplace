@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 
-from minimal.api import LogoSpec, logo_content
+from minimal.api import MAIN_AGENT
+from minimal.api import __version__ as MINIMAL_VERSION
 
-__version__ = "2.0"
-__api__ = "2.3"
+__version__ = "2.1"
+__api__ = "3"
 __tags__ = ["ui"]
 
 DEFAULTS = {
@@ -172,66 +173,6 @@ def build_art(settings, colors: list[str]) -> tuple[list[str], dict[str, str]]:
     return ["".join(row) for row in canvas], palette
 
 
-class Player:
-    """The animation's state: which frame shows, and whether it runs. Frames are drawn once and kept."""
-
-    def __init__(self, settings, art: list[str], cycle: list[str]) -> None:
-        self.art = art
-        self.cycle = cycle
-        self.align = settings["align"]
-        self.fixed = {k: v for k, v in (("s", settings["shadow"]), ("w", settings["text_color"])) if v}
-        self.pause = settings["pause_during_turn"]
-        self.busy = False
-        self.stopped = False
-        self.phase = 0
-        self.frames: dict[int, object] = {}
-
-    def colors(self, phase: int) -> dict[str, str]:
-        """The colour of every art key at ``phase``: the gradient shifted by that many steps."""
-        size = len(self.cycle)
-        return {KEYS[i]: self.cycle[(i + phase) % size] for i in range(size)} | self.fixed
-
-    def frame(self, phase: int):
-        """The logo as it looks at ``phase``."""
-        if phase not in self.frames:
-            self.frames[phase] = logo_content(LogoSpec(self.art, self.colors(phase), self.align))
-        return self.frames[phase]
-
-    def step(self):
-        """The next frame, or None while stopped or paused for a turn."""
-        if self.stopped or (self.pause and self.busy):
-            return None
-        self.phase = (self.phase + 1) % len(self.cycle)
-        return self.frame(self.phase)
-
-
-def shimmer(player: Player, fps: int):
-    """The invisible widget whose timer recolours the header logo (Textual is imported only when animating)."""
-    from textual.css.query import NoMatches
-    from textual.widget import Widget
-    from textual.widgets import Static
-
-    class Shimmer(Widget):
-        DEFAULT_CSS = "Shimmer { display: none; }"
-
-        def on_mount(self) -> None:
-            self.flow = self.set_interval(1 / fps, self.tick)
-
-        def tick(self) -> None:
-            if player.stopped:
-                self.flow.stop()
-                return
-            content = player.step()
-            if content is None:
-                return
-            try:
-                self.app.query_one("Header .logo", Static).update(content)
-            except NoMatches:
-                pass
-
-    return Shimmer()
-
-
 def register(minimal):
     settings = minimal.declare_settings(DEFAULTS, SCHEMA)
     if not settings["enabled"]:
@@ -239,14 +180,24 @@ def register(minimal):
     if problems := check_settings(settings):
         raise ValueError(f"logo settings: {'; '.join(problems)}")
     gradient = list(settings["gradient"])
-    animate = settings["animate"]
-    colors = cycle_of(gradient) if animate else gradient
-    art, palette = build_art(settings, colors)
-    minimal.register_logo(art, palette, settings["align"])
-    if not animate:
+    if not settings["animate"]:
+        minimal.register_logo(*build_art(settings, gradient), settings["align"])
         return
-    player = Player(settings, art, colors)
-    minimal.on_dispose(lambda: setattr(player, "stopped", True))
-    minimal.on("agent_start", lambda event: setattr(player, "busy", True) if event.get("agent_id") == "main" else None)
-    minimal.on("agent_end", lambda event: setattr(player, "busy", False) if event.get("agent_id") == "main" else None)
-    minimal.register_widget("logo", lambda ctx: shimmer(player, settings["fps"]), area="top")
+    cycle = cycle_of(gradient)
+    art, palette = build_art(settings, cycle)
+    flows = list(KEYS[: len(cycle)])
+    busy = False
+
+    def turn(event, running: bool) -> None:
+        nonlocal busy
+        if event.get("agent_id") == MAIN_AGENT:
+            busy = running
+
+    def logo(ctx):
+        paused = busy and settings["pause_during_turn"]
+        drawn = {"art": art, "palette": palette, "flows": flows, "fps": settings["fps"], "align": settings["align"]}
+        return minimal.component("Logo", {**drawn, "paused": paused, "version": MINIMAL_VERSION})
+
+    minimal.on("agent_start", lambda event: turn(event, True))
+    minimal.on("agent_end", lambda event: turn(event, False))
+    minimal.register_panel("logo", logo, area="header")

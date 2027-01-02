@@ -1,8 +1,8 @@
 """Run terminal UIs (lazygit, lazydocker, yazi, lazysql, ...) from minimal with /<tool> or /tui, edit your message in
 $EDITOR with /edit, and optionally tell the model what a tool changed. Install it with `/ext`."""
 
-__version__ = "1.3"
-__api__ = "2.4"
+__version__ = "1.4"
+__api__ = "3"
 __tags__ = ["workflow", "ui"]
 
 import os

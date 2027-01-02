@@ -7,8 +7,8 @@ sidebar) and `default` (every `ui.*` key unset, so minimal's own defaults apply)
 Settings (`/ext settings profiles`) choose whether the theme is part of a profile.
 """
 
-__version__ = "1.0"
-__api__ = "2.4"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["ui", "workflow"]
 
 import contextlib

@@ -11,8 +11,8 @@ import string
 import threading
 from pathlib import Path
 
-__version__ = "2.0"
-__api__ = "2.6"
+__version__ = "2.1"
+__api__ = "3"
 __tags__ = ["ui"]
 
 NAME = "term_title"

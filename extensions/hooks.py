@@ -23,8 +23,8 @@ Install it with ``/ext``.
 import json
 import re
 
-__version__ = "1.0"
-__api__ = "2.6"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["workflow", "safety"]
 
 DEFAULTS = {"hooks": [], "timeout": 30}

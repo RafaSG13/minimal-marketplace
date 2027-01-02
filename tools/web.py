@@ -27,8 +27,8 @@ import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 
-__version__ = "1.0"
-__api__ = "2.4"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["workflow", "search"]
 
 ENDPOINT = "https://api.search.brave.com/res/v1/web/search"

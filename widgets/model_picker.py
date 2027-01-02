@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import re
 
-__version__ = "4.0"
-__api__ = "2.4"
+__version__ = "4.1"
+__api__ = "3"
 __tags__ = ["provider", "ui"]
 
 SORTS = ("provider", "alpha")

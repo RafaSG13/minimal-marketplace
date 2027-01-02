@@ -6,8 +6,8 @@ import re
 
 from minimal.api import WIDGET_AREAS
 
-__version__ = "1.3"
-__api__ = "2.3"
+__version__ = "1.4"
+__api__ = "3"
 __tags__ = ["diagnostics", "ui"]
 
 DEFAULTS = {

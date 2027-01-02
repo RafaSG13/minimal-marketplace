@@ -21,8 +21,8 @@ import shutil
 import tempfile
 import uuid
 
-__version__ = "1.2"
-__api__ = "2.6"
+__version__ = "1.3"
+__api__ = "3"
 __tags__ = ["safety", "sandbox"]
 
 DEFAULTS = {

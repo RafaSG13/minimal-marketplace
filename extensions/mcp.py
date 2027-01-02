@@ -43,8 +43,8 @@ from collections import deque
 
 from minimal.api import image_block
 
-__version__ = "1.3"
-__api__ = "2.6"
+__version__ = "1.4"
+__api__ = "3"
 __tags__ = ["integration"]
 
 PROTOCOL = "2025-06-18"

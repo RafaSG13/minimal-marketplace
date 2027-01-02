@@ -22,8 +22,8 @@ import os
 import re
 from pathlib import Path
 
-__version__ = "1.1"
-__api__ = "2.4"
+__version__ = "1.2"
+__api__ = "3"
 __tags__ = ["context", "workflow"]
 
 DEFAULTS = {

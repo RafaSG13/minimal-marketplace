@@ -6,8 +6,8 @@ State lives in the extension's project folder, written atomically. Settings (`/e
 panel, glyphs, styles, limits and the texts the model and the review dialog show.
 """
 
-__version__ = "1.1"
-__api__ = "2.4"
+__version__ = "1.2"
+__api__ = "3"
 __tags__ = ["workflow", "ui"]
 
 import contextlib

@@ -18,8 +18,8 @@ from pathlib import Path
 import minimal.api
 from minimal.api import API_VERSION
 
-__version__ = "1.4"
-__api__ = "2.3"
+__version__ = "1.5"
+__api__ = "3"
 __tags__ = ["workflow"]
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_]*")

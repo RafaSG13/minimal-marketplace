@@ -15,8 +15,8 @@ window fill); `/ext settings claude_subscription` sets the default model and the
 Install it with `/ext`, or `minimal ext install claude_subscription` before the first start.
 """
 
-__version__ = "1.5"
-__api__ = "2.3"
+__version__ = "1.6"
+__api__ = "3"
 __tags__ = ["provider"]
 
 import base64

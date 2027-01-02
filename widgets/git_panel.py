@@ -9,8 +9,8 @@ from pathlib import Path
 
 from minimal.api import styled_line, theme
 
-__version__ = "2.2"
-__api__ = "2.3"
+__version__ = "2.3"
+__api__ = "3"
 __tags__ = ["git", "ui"]
 
 GLYPHS = {

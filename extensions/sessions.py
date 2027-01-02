@@ -17,8 +17,8 @@ from pathlib import Path
 
 from minimal.api import result_text
 
-__version__ = "1.0"
-__api__ = "2.4"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["workflow", "ui"]
 
 USAGE = "usage: /sessions [--all] | list [--all] | tree [--all] | export [id] [path] [--force]"

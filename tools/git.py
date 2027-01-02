@@ -12,8 +12,8 @@ Install it with ``/ext``.
 
 import shutil
 
-__version__ = "1.2"
-__api__ = "2.6"
+__version__ = "1.3"
+__api__ = "3"
 __tags__ = ["git"]
 
 DEFAULTS = {

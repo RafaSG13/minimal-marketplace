@@ -21,8 +21,8 @@ import collections
 import threading
 from pathlib import Path
 
-__version__ = "2.3"
-__api__ = "2.4"
+__version__ = "2.4"
+__api__ = "3"
 __tags__ = ["agents"]
 
 NAME = "delegate"

@@ -16,8 +16,8 @@ They use minimal's OpenAI provider, which needs the `openai` package: `uv tool i
 Install it with `/ext`, or `minimal ext install providers` before the first start.
 """
 
-__version__ = "1.0"
-__api__ = "2.3"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["provider"]
 
 import dataclasses

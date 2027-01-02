@@ -7,8 +7,8 @@ ignored, how many suggestions are listed, the rule wording, the rules file and
 heading, and the valid tool names.
 """
 
-__version__ = "1.9"
-__api__ = "2.4"
+__version__ = "1.10"
+__api__ = "3"
 __tags__ = ["workflow"]
 
 import json

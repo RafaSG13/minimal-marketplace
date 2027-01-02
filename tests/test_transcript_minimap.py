@@ -1,24 +1,14 @@
-"""transcript_minimap: one coloured cell per message, its settings, and a click that scrolls to a block."""
+"""transcript_minimap: one coloured cell per message, its settings, and a click that scrolls to a message."""
 
 from __future__ import annotations
 
 import importlib.util
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
-from textual.geometry import Offset
-
-from minimal.core import session as session_mod
-from minimal.core.app import App
 from minimal.core.context import Transcript
-from minimal.core.host import Host
-from minimal.extensions.registry import Registry
-from minimal.ui.commands import register_builtin_commands
-from minimal.ui.tui.app import MinimalTui
-from minimal.ui.tui.composer import Composer
 
-from support import ROOT, ItemTest, RecordingProvider, text_reply, tool_reply
+from support import ROOT, ItemTest, text_reply, tool_reply
 
 ITEM = "widgets/transcript_minimap.py"
 
@@ -87,23 +77,23 @@ class TranscriptMinimapTest(ItemTest):
 
     # --- registration -----------------------------------------------------------
 
-    def test_defaults_register_a_titled_collapsible_sidebar_widget(self):
+    def test_defaults_register_a_titled_collapsible_sidebar_panel(self):
         registry, errors = self.load(ITEM)
         self.assertEqual(errors, [])
-        spec = registry.widgets["transcript_minimap"]
+        spec = registry.panels["transcript_minimap"]
         self.assertEqual((spec.area, spec.order, spec.title, spec.collapsible), ("sidebar", 0, "MAP", True))
 
     def test_title_area_and_order_settings_apply_and_an_empty_title_drops_the_heading(self):
         registry, errors = self.load(ITEM, title="OVERVIEW", area="left", order=7)
         self.assertEqual(errors, [])
-        spec = registry.widgets["transcript_minimap"]
+        spec = registry.panels["transcript_minimap"]
         self.assertEqual((spec.title, spec.area, spec.order), ("OVERVIEW", "left", 7))
         registry, _ = self.load(ITEM, title="")
-        self.assertIsNone(registry.widgets["transcript_minimap"].title)
+        self.assertIsNone(registry.panels["transcript_minimap"].title)
 
     def test_enabled_false_registers_nothing(self):
         registry, errors = self.load(ITEM, enabled=False)
-        self.assertEqual((errors, registry.widgets), ([], {}))
+        self.assertEqual((errors, registry.panels), ([], {}))
 
     def test_bad_settings_are_reported_and_name_the_item(self):
         for values in (
@@ -121,120 +111,32 @@ class TranscriptMinimapTest(ItemTest):
                 self.assertIn("widgets/transcript_minimap", errors[0])
 
 
-class TranscriptMinimapTuiTest(ItemTest, unittest.IsolatedAsyncioTestCase):
-    def tui(self, settings=None, replies=()):
-        if settings is not None:
-            self.write_settings(**{"widgets/transcript_minimap": settings})
-        core = App(
-            registry=Registry(),
-            session=session_mod.open_session("s"),
-            cwd=str(self.tmp),
-            auto_approve=True,
-            trust_project=True,
-            register_commands=register_builtin_commands,
-            extra_extensions=[str(ROOT / ITEM)],
-        )
-        _, errors = core.reload_extensions()
-        self.assertEqual(errors, [])
+class DrawingTest(ItemTest):
+    def after(self, settings, *replies):
+        """An app that had one turn per text reply, and ``(heading, grid)`` of its map."""
+        app = self.make_app(ITEM, list(replies), settings=settings)
+        app.registry.register_tool("echo", lambda input, ctx: "ok")
+        app.registry.register_tool("fail", lambda input, ctx: 1 / 0)
+        self.assertIsNone(app.registry.panels["transcript_minimap"].render(app.context))  # nothing to map yet
+        for _ in range(sum(reply.stop_reason == "end_turn" for reply in replies)):
+            self.run_turn(app, "hi")
+        return app, *app.registry.panels["transcript_minimap"].render(app.context).children
 
-        def fail(input, ctx):
-            raise RuntimeError("boom")
+    def test_one_cell_per_message_in_the_colour_of_its_kind(self):
+        calls = [tool_reply("echo", {}, id="a"), tool_reply("fail", {}, id="b"), text_reply("done")]
+        _, heading, grid = self.after({"colors": {"user": "#ff0000"}, "glyph": "#", "cols": 4}, *calls)
+        self.assertEqual([[("6 messages", "dim")]], heading.props["lines"])
+        self.assertEqual(4, grid.props["columns"])
+        styles = ["#ff0000", "$dim", "$success", "$dim", "$error", "$foreground"]
+        self.assertEqual([[("#", style)] for style in styles], grid.props["cells"])
 
-        core.registry.register_tool("echo", lambda input, ctx: "ok")
-        core.registry.register_tool("fail", fail)
-        core.provider_name, core.model = "fake", "m"
-        core.provider = RecordingProvider(replies)
-        return core, MinimalTui(Host(core))
-
-    async def say(self, pilot, tui, text):
-        tui.query_one("#prompt", Composer).set_text(text)
-        await pilot.press("enter")
-        for _ in range(100):
-            await pilot.pause(0.05)
-            if not tui.busy:
-                break
-        await pilot.pause(0.2)
-
-    @staticmethod
-    def cells(minimap):
-        """``(header, [style of each cell, row by row])`` of what the map draws."""
-        content = minimap.render()
-        header, *rows = content.plain.split("\n")
-        styles = [str(span.style) for span in content.spans if content.plain[span.start : span.end].strip() == "■"]
-        return header, rows, styles
-
-    async def test_hidden_until_the_transcript_has_blocks_then_one_cell_per_block(self):
-        core, tui = self.tui(replies=[tool_reply("echo", {}, id="a"), text_reply("done")])
-        async with tui.run_test(size=(120, 40)) as pilot:
-            minimap = tui.query_one("TranscriptMinimap")
-            await pilot.pause(0.2)
-            self.assertFalse(minimap.display)  # no messages: nothing to map
-            await self.say(pilot, tui, "hi")
-            blocks = core.messages
-            header, rows, styles = self.cells(minimap)
-            self.assertTrue(minimap.display)
-            self.assertEqual(header, f"{len(blocks)} messages")
-            self.assertEqual(len(styles), len(blocks))
-            self.assertIn("$accent", styles)  # the user's message
-            self.assertIn("$success", styles)  # the tool call that worked
-
-    async def test_a_failed_tool_call_is_drawn_in_the_error_colour(self):
-        core, tui = self.tui(replies=[tool_reply("fail", {}, id="a"), text_reply("done")])
-        async with tui.run_test(size=(120, 40)) as pilot:
-            await self.say(pilot, tui, "hi")
-            self.assertIn("$error", self.cells(tui.query_one("TranscriptMinimap"))[2])
-
-    async def test_colour_glyph_and_cols_settings_shape_the_cells(self):
-        core, tui = self.tui(
-            {"glyph": "#", "cols": 2, "colors": {"user": "#ff0000"}},
-            replies=[tool_reply("echo", {}, id="a"), text_reply("done")],
-        )
-        async with tui.run_test(size=(120, 40)) as pilot:
-            await self.say(pilot, tui, "hi")
-            minimap = tui.query_one("TranscriptMinimap")
-            blocks = core.messages
-            content = minimap.render()
-            _, *rows = content.plain.split("\n")
-            self.assertEqual(len(rows), -(-len(blocks) // 2))  # two cells per row
-            self.assertTrue(all(row.count("#") <= 2 for row in rows))
-            self.assertIn("#ff0000", [str(span.style) for span in content.spans])
-            self.assertNotIn("■", content.plain)
-
-    async def test_max_rows_keeps_only_the_newest_blocks(self):
-        replies = [text_reply("one"), text_reply("two"), text_reply("three")]
-        core, tui = self.tui({"cols": 2, "max_rows": 1}, replies=replies)
-        async with tui.run_test(size=(120, 40)) as pilot:
-            for word in ("a", "b", "c"):
-                await self.say(pilot, tui, word)
-            minimap = tui.query_one("TranscriptMinimap")
-            total = len(core.messages)
-            self.assertGreater(total, 2)
-            header, rows, styles = self.cells(minimap)
-            self.assertEqual(header, f"{total} messages")  # the count is of every block, the cells only the newest
-            self.assertEqual(len(rows), 1)
-            self.assertIn(len(styles), (1, 2))
-
-    async def test_clicking_a_cell_scrolls_the_transcript_to_that_message(self):
-        core, tui = self.tui(replies=[tool_reply("echo", {}, id="a"), text_reply("done")])
-        async with tui.run_test(size=(120, 40)) as pilot:
-            await self.say(pilot, tui, "hi")
-            minimap = tui.query_one("TranscriptMinimap")
-            total = len(core.messages)
-
-            def click(x, y):
-                event = SimpleNamespace(get_content_offset=lambda widget: Offset(x, y))
-                with mock.patch.object(Transcript, "scroll_to") as scroll:
-                    minimap.on_click(event)
-                return scroll
-
-            self.assertGreaterEqual(total, 2)
-            click(2, 1).assert_called_once_with(1)  # second cell of the first row; each cell is two columns wide
-            click(0, 0).assert_not_called()  # the "N messages" heading
-            click(2 * total, 1).assert_not_called()  # past the last message
-            event = SimpleNamespace(get_content_offset=lambda widget: None)
-            with mock.patch.object(Transcript, "scroll_to") as scroll:
-                minimap.on_click(event)
-            scroll.assert_not_called()
+    def test_max_rows_keeps_the_newest_and_a_click_still_finds_its_message(self):
+        app, heading, grid = self.after({"cols": 4, "max_rows": 1}, text_reply("1"), text_reply("2"), text_reply("3"))
+        self.assertEqual([[("6 messages", "dim")]], heading.props["lines"])
+        self.assertEqual(2, len(grid.props["cells"]))  # the row of messages 4 and 5
+        with mock.patch.object(Transcript, "scroll_to") as scroll:
+            grid.on_event(app.context, 1)
+        scroll.assert_called_once_with(5)
 
 
 if __name__ == "__main__":

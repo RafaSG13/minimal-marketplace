@@ -9,8 +9,8 @@ The guard fails closed: if its saved fence cannot be read, or a diff budget cann
 commit), write and edit are blocked with what to do instead of being allowed.
 """
 
-__version__ = "1.11"
-__api__ = "2.4"
+__version__ = "1.12"
+__api__ = "3"
 __tags__ = ["safety"]
 
 import json

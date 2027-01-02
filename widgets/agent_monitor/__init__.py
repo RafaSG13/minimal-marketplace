@@ -3,10 +3,9 @@
 A sidebar panel lists one line per agent, indented under the agent that started it: status glyph, name, model, tool
 calls and elapsed time. Below it an "Activity" section (from the retired widgets/tool_timeline) shows each turn's tool
 calls as coloured marks and the most used tools as bars. The agent rows are hidden while only the idle main agent
-exists; the Activity section while no tool has been called. ``/agents`` opens a browser in the terminal UI
-(``ctx.ui.screen``): Up/Down select an agent and show its prompt, status, usage, error, recent tool calls and last
-reply; ``c`` (``cancel_key``) interrupts the selected running agent (``ctx.cancel_agent``); Esc closes.
-``/agents <id|name>`` prints one agent's detail, and ``/agents`` without the terminal UI prints the tree.
+exists; the Activity section while no tool has been called. ``/agents`` opens a browser over the whole screen
+(``ui.tsx``): Up/Down select an agent and show its prompt, status, usage, error, recent tool calls and last reply; ``c`` (``cancel_key``) interrupts the selected running agent (``ctx.cancel_agent``); Esc closes.
+``/agents <id|name>`` prints one agent's detail, and ``/agents`` without an interface (``minimal -p``) prints the tree.
 
 Settings from tool_timeline keep their names (``turns``, ``marks``, ``top_tools``, ``bar_width``, ``name_width``);
 its ``glyphs`` and ``styles`` are ``activity_glyphs`` and ``activity_styles`` here because ``glyphs`` is the status
@@ -23,16 +22,9 @@ from collections import Counter, deque
 from typing import NamedTuple
 
 from minimal.api import MAIN_AGENT, WIDGET_AREAS, theme
-from textual.app import ComposeResult
-from textual.binding import Binding
-from textual.containers import Vertical, VerticalScroll
-from textual.content import Content
-from textual.screen import ModalScreen
-from textual.widgets import Label, OptionList, Static
-from textual.widgets.option_list import Option
 
-__version__ = "2.1"
-__api__ = "2.4"
+__version__ = "2.2"
+__api__ = "3"
 __tags__ = ["agents", "ui", "diagnostics"]
 
 PANEL = "agent_monitor"
@@ -532,118 +524,43 @@ def format_detail(agent, now: float, calls: list[str] = (), reply: str = "", opt
     return "\n".join(lines)
 
 
-# --- terminal UI -----------------------------------------------------------------
+# --- the browser ------------------------------------------------------------------
 
 
-class AgentsScreen(ModalScreen[None]):
-    """The agent tree with the selected agent's detail; refreshes while open."""
+class Browser:
+    """What the browser of ``/agents`` shows (``Agents`` in ui.tsx) and what its keys do: the agents, and the details of
+    the selected one."""
 
-    DEFAULT_CSS = """
-    AgentsScreen { align: center middle; background: $modal-overlay; }
-    AgentsScreen > Vertical {
-        width: 90%; max-width: 120; height: auto; max-height: 90%;
-        padding: 1 2; background: $surface;
-    }
-    AgentsScreen .title { width: 100%; text-style: bold; margin-bottom: 1; }
-    AgentsScreen OptionList { height: auto; max-height: 10; background: $surface; }
-    AgentsScreen OptionList:focus { background-tint: $foreground 0%; }
-    AgentsScreen OptionList > .option-list--option-highlighted,
-    AgentsScreen OptionList:focus > .option-list--option-highlighted {
-        color: $foreground; background: $panel; text-style: bold;
-    }
-    AgentsScreen VerticalScroll { height: auto; max-height: 18; margin-top: 1; border-top: solid $border-muted; }
-    AgentsScreen #detail { height: auto; padding: 1 0 0 0; }
-    AgentsScreen .hint { color: $dim; margin-top: 1; }
-    """
-
-    BINDINGS = [Binding("escape", "close", "Close")]
-
-    def __init__(self, ctx, monitor: Monitor, opts: dict) -> None:
-        super().__init__()
-        self.ctx = ctx
+    def __init__(self, minimal, monitor: Monitor, opts: dict) -> None:
+        self.minimal = minimal
         self.monitor = monitor
         self.opts = opts
         self.selected: str | None = None
-        self.ids: list[str] = []
-        self.rows: list[str] = []
-        self.shown = ""
 
-    def compose(self) -> ComposeResult:
-        cancel, close = self.opts["cancel_key"], self.opts["close_key"]
-        with Vertical():
-            yield Label("Agents", classes="title")
-            yield OptionList(id="agents")
-            with VerticalScroll():
-                yield Static("", id="detail", markup=False)
-            yield Label(f"↑↓ select · {cancel} interrupt the selected running agent · esc/{close} close", classes="hint")
-
-    def on_mount(self) -> None:
-        self.query_one(OptionList).focus()
-        self.refresh_agents()
-        self.set_interval(self.opts["browser_interval"], self.refresh_agents)
-
-    def on_key(self, event) -> None:
-        if event.key == self.opts["cancel_key"]:
-            event.stop()
-            self.action_cancel_agent()
-        elif event.key == self.opts["close_key"]:
-            event.stop()
-            self.action_close()
-
-    def _content(self, agent, depth: int, now: float) -> Content:
-        row = make_row(agent, depth, now, self.opts)
-        return Content.assemble(row.indent, (row.glyph, f"${row.style}"), " ", row.label, f"  {row.details}")
-
-    def refresh_agents(self) -> None:
-        agents = self.ctx.agents()
-        flat = flatten(agents)
+    def render(self, ctx):
         now = time.time()
-        ids = [agent.id for agent, _ in flat]
-        rows = [make_row(agent, depth, now, self.opts).text() for agent, depth in flat]
-        options = self.query_one(OptionList)
-        if ids == self.ids:
-            for index, ((agent, depth), text) in enumerate(zip(flat, rows)):
-                if text != self.rows[index]:
-                    options.replace_option_prompt_at_index(index, self._content(agent, depth, now))
-        else:
-            options.clear_options()
-            options.add_options([Option(self._content(agent, depth, now), id=agent.id) for agent, depth in flat])
-            if ids:
-                index = ids.index(self.selected) if self.selected in ids else 0
-                options.highlighted = index
-                self.selected = ids[index]
-        self.ids, self.rows = ids, rows
-        self.show_detail(agents, now)
+        flat = flatten(ctx.agents())
+        if flat and all(agent.id != self.selected for agent, _ in flat):
+            self.selected = flat[0][0].id
+        rows = [{"id": agent.id, **make_row(agent, depth, now, self.opts)._asdict()} for agent, depth in flat]
+        chosen = next((agent for agent, _ in flat if agent.id == self.selected), None)
+        detail = format_detail(chosen, now, *self.monitor.trace(chosen.id), opts=self.opts) if chosen else "No agents yet."
+        keys = {"cancelKey": self.opts["cancel_key"], "closeKey": self.opts["close_key"]}
+        return self.minimal.component("Agents", {"rows": rows, "selected": self.selected, "detail": detail, **keys}, self.act)
 
-    def show_detail(self, agents, now: float) -> None:
-        agent = next((a for a in agents if a.id == self.selected), None)
-        text = (
-            "No agents yet."
-            if agent is None
-            else format_detail(agent, now, *self.monitor.trace(agent.id), opts=self.opts)
-        )
-        if text != self.shown:
-            self.shown = text
-            self.query_one("#detail", Static).update(text)
-
-    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
-        event.stop()
-        self.selected = event.option.id
-        self.show_detail(self.ctx.agents(), time.time())
-
-    def action_cancel_agent(self) -> None:
-        agent = next((a for a in self.ctx.agents() if a.id == self.selected), None)
+    def act(self, ctx, event: dict) -> None:
+        """``{"select": id}`` or ``{"cancel": id}``."""
+        if "select" in event:
+            self.selected = event["select"]
+            return
+        agent = next((a for a in ctx.agents() if a.id == event["cancel"]), None)
         if agent is None:
             return
-        if agent.status != "running" or not self.ctx.cancel_agent(agent.id):
-            self.app.notify(f"Agent {one_line(agent.id)} is not running ({agent.status}): nothing to interrupt.",
-                            severity="warning", markup=False)
-            return
-        self.app.notify(f"Interrupting agent {one_line(agent.id)}.", markup=False)
-        self.refresh_agents()
-
-    def action_close(self) -> None:
-        self.dismiss(None)
+        name = one_line(agent.id)
+        if agent.status == "running" and ctx.cancel_agent(agent.id):
+            ctx.notify(f"Interrupting agent {name}.")
+        else:
+            ctx.notify(f"Agent {name} is not running ({agent.status}): nothing to interrupt.", "warning")
 
 
 # --- registration ----------------------------------------------------------------------
@@ -674,10 +591,10 @@ def register(minimal) -> None:
             print(format_detail(agent, now, *monitor.trace(agent.id), opts=opts))
             return
         try:
-            ctx.ui.screen(lambda dismiss: AgentsScreen(ctx, monitor, opts))
-        except RuntimeError:  # the plain terminal has no screens
+            ctx.ui.view(Browser(minimal, monitor, opts).render, "agents", interval=opts["browser_interval"])
+        except RuntimeError:  # minimal -p has no interface
             print(tree_text(found, now, opts))
-            print("(The interactive browser needs the terminal UI; /agents <id|name> prints one agent in full.)")
+            print("(The interactive browser needs minimal's interface; /agents <id|name> prints one agent in full.)")
 
     def poke(event: dict) -> None:
         invalidate = getattr(event.get("ctx"), "invalidate", None)

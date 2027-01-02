@@ -8,8 +8,8 @@ palettes pass ``scripts/check_items.py``' contrast gate; overrides are yours to 
 
 import re
 
-__version__ = "2.0"
-__api__ = "2.3"
+__version__ = "2.1"
+__api__ = "3"
 __tags__ = ["theme"]
 
 THEMES = {

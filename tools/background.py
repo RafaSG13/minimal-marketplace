@@ -27,8 +27,8 @@ import tempfile
 import threading
 import time
 
-__version__ = "1.0"
-__api__ = "2.6"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["workflow"]
 
 DEFAULTS = {"max_processes": 8, "tail_lines": 60, "max_chars": 20000, "wait_timeout": 30, "panel": True}

@@ -176,7 +176,7 @@ def check_readme_tags() -> list[str]:
 
 
 def check_tombstones(found: list[Path]) -> list[str]:
-    """A tombstone (retired item) has the docstring ``Retired: <reason>. Remove it with /ext.``, ``__api__ = "2.5"``,
+    """A tombstone (retired item) has the docstring ``Retired: <reason>. Remove it with /ext.``, ``__api__ = "3"``,
     and a ``register`` that only calls ``minimal.report_problem("<id> is retired: ...")``."""
     problems = []
     for item in found:
@@ -188,8 +188,8 @@ def check_tombstones(found: list[Path]) -> list[str]:
         first = docstring_of(item).splitlines()[0]
         if not re.fullmatch(r"Retired: .+\. Remove it with /ext\.", first):
             problems.append(f"{label}: the docstring must be 'Retired: <reason>. Remove it with /ext.'")
-        if literal(module_constants(source, ("__api__",)).get("__api__", ast.Constant(None))) != "2.5":
-            problems.append(f'{label}: a tombstone must have __api__ = "2.5"')
+        if literal(module_constants(source, ("__api__",)).get("__api__", ast.Constant(None))) != "3":
+            problems.append(f'{label}: a tombstone must have __api__ = "3"')
         register = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "register"), None)
         if register is None:
             problems.append(f"{label}: a tombstone must define register(minimal)")

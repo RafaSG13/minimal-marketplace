@@ -20,8 +20,8 @@ Install it with ``/ext``.
 
 import time
 
-__version__ = "1.6"
-__api__ = "2.4"
+__version__ = "1.7"
+__api__ = "3"
 __tags__ = ["provider"]
 
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}

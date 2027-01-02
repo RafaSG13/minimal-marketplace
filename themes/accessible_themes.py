@@ -8,8 +8,8 @@ Override a colour without editing this file, per theme:
 
 import re
 
-__version__ = "1.2"
-__api__ = "2.3"
+__version__ = "1.3"
+__api__ = "3"
 __tags__ = ["theme"]
 
 THEMES = {

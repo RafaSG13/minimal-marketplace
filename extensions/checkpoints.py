@@ -12,8 +12,8 @@ Checkpoints belong to a session id (a fork or /new starts without any) and are k
 Clear them all with: git for-each-ref refs/minimal --format='delete %(refname)' | git update-ref --stdin
 """
 
-__version__ = "1.1"
-__api__ = "2.4"
+__version__ = "1.2"
+__api__ = "3"
 __tags__ = ["git", "workflow", "safety"]
 
 import json

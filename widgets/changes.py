@@ -12,8 +12,8 @@ from pathlib import Path
 
 from minimal.api import WIDGET_AREAS
 
-__version__ = "1.0"
-__api__ = "2.4"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["context", "git", "ui"]
 
 DEFAULT_GLYPHS = {

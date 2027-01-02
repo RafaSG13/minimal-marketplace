@@ -131,17 +131,24 @@ Install them from `/ext` → Themes and switch with `/theme`.
 
 | Item | Path | What it does |
 | ---- | ---- | ------------ |
-| `widgets/agent_monitor` | `widgets/agent_monitor.py` | Live agent tree in the sidebar (status, model, calls, elapsed), an Activity section (each turn's tool calls as marks, calls per tool as bars) and `/agents` to inspect any agent and interrupt a running one. |
+| `widgets/agent_monitor` | `widgets/agent_monitor/` | Live agent tree in the sidebar (status, model, calls, elapsed), an Activity section (each turn's tool calls as marks, calls per tool as bars) and `/agents` to inspect any agent and interrupt a running one. |
 | `widgets/callouts` | `widgets/callouts.py` | Renders GitHub alert blockquotes (`> [!NOTE]`, `[!WARNING]`, …) as coloured callouts. |
 | `widgets/changes` | `widgets/changes.py` | One sidebar panel for the session's changes: files read, edited and written with +/− and a diff bar, the coloured diff of this turn's `edit`/`write` calls, and files other tools changed (`bash`, `fs_*`, `git_*`…) picked up from the git state at turn end; `/diff` opens the whole diff in an overlay. |
 | `widgets/errors_panel` | `widgets/errors_panel.py` | A sidebar panel with the session's last tool and provider errors, repeat counts, and `/errors clear`. |
 | `widgets/git_panel` | `widgets/git_panel.py` | Branch, ahead/behind, staged/unstaged/untracked counts and per-file diff stats, with the project name on top (`show_project`); every part, glyph and style is a setting. Replaces `widgets/project_badge`. |
-| `widgets/logo` | `widgets/logo.py` | A pixel-art M and the minimal wordmark in the welcome header, optionally with a gradient flowing across it (`animate`); text, colours, alignment and shadow are settings. Replaces `widgets/animated_logo`. |
+| `widgets/logo` | `widgets/logo/` | A pixel-art M and the minimal wordmark in the welcome header, optionally with a gradient flowing across it (`animate`); text, colours, alignment and shadow are settings. Replaces `widgets/animated_logo`. |
 | `widgets/model_picker` | `widgets/model_picker.py` | `/model` opens a filterable list of the models your provider really offers; favourites, hidden models and sort are settings. |
 | `widgets/statusline_kit` | `widgets/statusline_kit.py` | Extra status-line segments (session title, turns, token usage), their order and side, with your own labels, glyphs and styles. |
-| `widgets/style_pack` | `widgets/style_pack.py` | Coloured gutters and a rounded composer, written as CSS (`register_css`) with a setting for each. |
 | `widgets/transcript_minimap` | `widgets/transcript_minimap.py` | One coloured cell per message; click one to scroll to it. |
 | `widgets/usage` | `widgets/usage.py` | One panel with the context gauge and prompt-cache hit rate, an input-token sparkline and the session's token totals, plus a `cost` status segment; each request is priced from the model that answered it, and the price table is the `prices` setting. |
+
+### Retired
+
+Each has a last version that only says it is retired. Remove it with `/ext`.
+
+| Item | Path | Instead |
+| ---- | ---- | ------- |
+| `widgets/style_pack` | `widgets/style_pack.py` | minimal 2.0 draws the gutters, the rounded prompt and the indent of replies itself. |
 
 ## Writing an item
 
@@ -156,7 +163,7 @@ An item lives in `<category>/`. Each item is either a single `<name>.py` file or
 | `tools/`      | tools for the model (`minimal.register_tool`)                | `~/.minimal/extensions/tools/`                  |
 | `widgets/`    | interface components, panels and header logos (`minimal.register_widget`, `minimal.register_panel`, `minimal.register_logo`) | `~/.minimal/extensions/widgets/` |
 
-Installing keeps the category folder: `widgets/style_pack.py` becomes `~/.minimal/extensions/widgets/style_pack.py`, id `widgets/style_pack`.
+Installing keeps the category folder: `widgets/callouts.py` becomes `~/.minimal/extensions/widgets/callouts.py`, id `widgets/callouts`.
 
 ```
 widgets/
@@ -177,7 +184,7 @@ The category only groups items: any item may register anything. A folder and a f
 - **Dependencies:** an optional top-level `__dependencies__ = ["termaid>=0.12"]` listing the third-party packages the item imports. `/ext` offers to install the missing ones, and CI installs them before checking the item.
 - **Tags:** an optional top-level `__tags__ = ["git", "ui"]`: keywords that `/ext search` and the model's `ext_search` match besides the name and description. Use only these: `git`, `ui`, `safety`, `context`, `agents`, `provider`, `theme`, `diagnostics`, `workflow`, `docker`, `files`, `github`, `search`, `integration`, `sandbox` (CI rejects any other).
 - The item must define a top-level `register(minimal)` function. Import only from `minimal.api`; everything else in minimal is internal.
-- **Retiring:** a retired item keeps its path and ships one last version: a new `__version__`, `__api__ = "2.5"`, the docstring `Retired: <reason>. Remove it with /ext.`, and a `register` whose only statement is `minimal.report_problem("<id> is retired: <reason>. Remove it with /ext.")`. Its catalogue row moves to a `### Retired` table after the catalogue (add the section if there is none). CI checks all of it.
+- **Retiring:** a retired item keeps its path and ships one last version: a new `__version__`, `__api__ = "3"`, the docstring `Retired: <reason>. Remove it with /ext.`, and a `register` whose only statement is `minimal.report_problem("<id> is retired: <reason>. Remove it with /ext.")`. Its catalogue row moves to a `### Retired` table after the catalogue (add the section if there is none). CI checks all of it.
 - **Shared code:** a block copied into several items sits between `# --- vendored <name> ---` and `# --- end vendored <name> ---` and must equal `scripts/vendored/<name>.py` byte for byte; CI compares them.
 
 A theme needs only `background`, `foreground` and `accent`; minimal derives the other colours:

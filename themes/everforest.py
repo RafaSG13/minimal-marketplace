@@ -7,8 +7,8 @@ palette passes ``scripts/check_items.py``' contrast gate; overrides are yours to
 
 import re
 
-__version__ = "1.0"
-__api__ = "2.3"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["theme"]
 
 NAME = "everforest"

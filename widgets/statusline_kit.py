@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from minimal.api import styled_line
 
-__version__ = "3.0"
-__api__ = "2.4"
+__version__ = "3.1"
+__api__ = "3"
 __tags__ = ["ui"]
 
 SEGMENTS = ("title", "turns", "usage")

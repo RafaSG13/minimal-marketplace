@@ -24,8 +24,8 @@ import json
 import os
 import re
 
-__version__ = "1.3"
-__api__ = "2.3"
+__version__ = "1.4"
+__api__ = "3"
 __tags__ = ["theme"]
 
 USAGE = (
@@ -265,7 +265,7 @@ Override any colour without editing this file: ``/ext settings themes/{name.repl
 import re
 
 __version__ = "1.0"
-__api__ = "2.3"
+__api__ = "3"
 __tags__ = ["theme"]
 
 NAME = "{name}"

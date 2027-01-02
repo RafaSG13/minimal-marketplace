@@ -12,8 +12,8 @@ how much of the plan the question shows.
 Install it with ``/ext``.
 """
 
-__version__ = "1.4"
-__api__ = "2.3"
+__version__ = "1.5"
+__api__ = "3"
 __tags__ = ["workflow", "safety"]
 
 import re

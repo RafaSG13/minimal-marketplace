@@ -16,8 +16,8 @@ import re
 import shutil
 import time
 
-__version__ = "1.2"
-__api__ = "2.6"
+__version__ = "1.3"
+__api__ = "3"
 __tags__ = ["workflow", "diagnostics"]
 
 DEFAULTS = {"command": [], "timeout": 600, "max_chars": 30000, "tail_lines": 60}

@@ -18,8 +18,8 @@ try:
 except ImportError:
     render = None
 
-__version__ = "1.10"
-__api__ = "2.3"
+__version__ = "1.11"
+__api__ = "3"
 __tags__ = ["ui"]
 __dependencies__ = ["termaid>=0.12,<1"]
 

@@ -23,8 +23,8 @@ import re
 import shlex
 from pathlib import Path
 
-__version__ = "1.0"
-__api__ = "2.6"
+__version__ = "1.1"
+__api__ = "3"
 __tags__ = ["workflow"]
 
 DEFAULTS = {"global_dir": "~/.minimal/prompts", "project_dir": ".minimal/prompts"}

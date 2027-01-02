@@ -1,4 +1,4 @@
-"""agent_monitor: the agent tree, rows and detail text, the sidebar panel, the /agents command and its browser screen."""
+"""agent_monitor: the agent tree, rows and detail text, the sidebar panel, the /agents command and its browser."""
 
 from __future__ import annotations
 
@@ -8,24 +8,15 @@ import io
 import unittest
 from types import SimpleNamespace
 
-from textual.widgets import OptionList
-
-from minimal.core import session as session_mod
-from minimal.core.app import App
-from minimal.core.host import Host
-from minimal.extensions.registry import Registry
 from minimal.providers.base import Usage
-from minimal.ui.commands import register_builtin_commands
-from minimal.ui.tui.app import MinimalTui
-from minimal.ui.tui.composer import Composer
 
 from support import ROOT, ItemTest, RecordingProvider, text_reply, tool_reply as make_tool_reply
 
-ITEM = "widgets/agent_monitor.py"
+ITEM = "widgets/agent_monitor"
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("marketplace_agent_monitor_under_test", ROOT / ITEM)
+    spec = importlib.util.spec_from_file_location("marketplace_agent_monitor_under_test", ROOT / ITEM / "__init__.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -52,6 +43,13 @@ def agent(id, parent=None, name=None, status="done", started=100.0, finished=Non
 
 def tool_reply(name, **input):
     return make_tool_reply(name, input, id="c1")
+
+
+def command(app, line):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        app.run_command(line)
+    return out.getvalue()
 
 
 class AgentMonitorTest(ItemTest):
@@ -241,12 +239,6 @@ class AgentMonitorTest(ItemTest):
         self.run_turn(app, "please investigate")
         return app
 
-    def command(self, app, line):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            app.run_command(line)
-        return out.getvalue()
-
     def test_panel_and_command_describe_the_agents_a_real_turn_started(self):
         app = self.app_with_a_subagent()
         panel = app.registry.panels["agent_monitor"].render(app.context)
@@ -259,21 +251,21 @@ class AgentMonitorTest(ItemTest):
         self.assertEqual(panel[3], "")
         self.assertEqual(panel[4][0], ("activity", "bold"))  # the Activity section follows the tree
 
-        tree = self.command(app, "/agents")
+        tree = command(app, "/agents")
         self.assertIn("main  ", tree)
         self.assertRegex(tree, r"\n  \S helper#[0-9a-f]{8}  ")
-        self.assertIn("needs the terminal UI", tree)  # no widget with a console frontend
+        self.assertIn("needs minimal's interface", tree)
 
     def test_agents_command_with_an_id_prints_prompt_recent_calls_and_reply_escaped(self):
         app = self.app_with_a_subagent()
         child = next(a for a in app.context.agents() if a.name == "helper")
         for query in (child.id, "helper"):
-            out = self.command(app, f"/agents {query}")
+            out = command(app, f"/agents {query}")
             self.assertIn("prompt:\n  investigate\\x1b[31m the bug", out)
             self.assertIn("echo notes.md", out)
             self.assertIn("last reply:\n  found it in parser.py", out)
             self.assertNotIn("\x1b", out)
-        main = self.command(app, "/agents main")
+        main = command(app, "/agents main")
         self.assertIn("all done", main)
         self.assertIn("1 call", main)  # spawn; the helper's echo is counted under the helper
 
@@ -348,92 +340,52 @@ class AgentMonitorTest(ItemTest):
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn(needle, errors[0])
 
-    def test_the_browser_is_a_screen_and_there_is_no_hidden_widget(self):
-        registry, errors = self.load(ITEM)
-        self.assertEqual((errors, registry.widgets), ([], {}))
-        self.assertIn("agents", registry.commands)
-
     def test_agents_command_reports_what_is_wrong(self):
         app = self.make_app(ITEM, [])
-        self.assertIn("No agents yet", self.command(app, "/agents"))
+        self.assertIn("No agents yet", command(app, "/agents"))
         app.provider = RecordingProvider([text_reply("hi")])
         self.run_turn(app, "hello")
-        self.assertIn("no agent 'zzz'; run /agents to list them", self.command(app, "/agents zzz"))
+        self.assertIn("no agent 'zzz'; run /agents to list them", command(app, "/agents zzz"))
         self.assertIsNone(app.registry.panels["agent_monitor"].render(app.context))  # only the idle main agent
 
 
-class AgentMonitorTuiTest(ItemTest, unittest.IsolatedAsyncioTestCase):
+class BrowserTest(ItemTest):
     def setUp(self):
         super().setUp()
-        self.core = App(
-            registry=Registry(),
-            session=session_mod.open_session("s"),
-            cwd=str(self.tmp),
-            auto_approve=True,
-            trust_project=True,
-            extra_extensions=[str(ROOT / ITEM)],
-            register_commands=register_builtin_commands,
-        )
-        _, errors = self.core.reload_extensions()
-        self.assertEqual(errors, [])
-        self.core.registry.register_tool(
-            "spawn", lambda input, ctx: ctx.run_agent_result(input["prompt"], name="helper").text
-        )
-        self.core.provider_name, self.core.model = "fake", "m"
-        self.core.provider = RecordingProvider(
+        self.app = self.make_app(ITEM, [])
+        self.app.registry.register_tool("spawn", lambda input, ctx: ctx.run_agent_result(input["prompt"], name="helper").text)
+        self.app.provider = RecordingProvider(
             [tool_reply("spawn", prompt="look around"), text_reply("child reply"), text_reply("main reply")]
         )
-        self.run_turn(self.core, "start")
+        self.run_turn(self.app, "start")
         # A third agent still running, as one started from a background thread would be.
-        self.worker = self.core.agents.begin(
-            name="worker", parent_id="main", prompt="long task", model="m", provider="fake"
-        )
+        self.worker = self.app.agents.begin(name="worker", parent_id="main", prompt="long task", model="m", provider="fake")
+        self.views, self.notices = [], []
+        self.app.frontend.view = lambda render, title, interval: self.views.append((render, interval))
+        self.app.frontend.notify = lambda text, kind: self.notices.append((kind, text))
 
-    async def wait_until(self, pilot, condition):
-        for _ in range(100):
-            await pilot.pause(0.05)
-            if condition():
-                return
-        self.fail("timed out")
+    def test_it_shows_the_tree_and_the_selected_agent_and_interrupts_only_a_running_one(self):
+        command(self.app, "/agents")
+        [(render, interval)] = self.views
+        ctx = self.app.context
+        shown = render(ctx)
+        props, act = shown.props["props"], shown.on_event
+        self.assertEqual((0.5, "Agents", "widgets/agent_monitor"), (interval, shown.props["name"], shown.props["extension"]))
+        self.assertEqual(["main", "helper", "worker"], [row["label"].partition("#")[0] for row in props["rows"]])
+        self.assertEqual("main", props["selected"])
+        self.assertIn("main reply", props["detail"])
 
-    def idle(self, app):
-        return lambda: not app.busy
+        act(ctx, {"select": self.worker.id})
+        detail = render(ctx).props["props"]["detail"]
+        self.assertIn("long task", detail)
+        self.assertIn("running", detail)
+        act(ctx, {"cancel": self.worker.id})
+        self.assertTrue(self.worker.cancel.is_set())
 
-    async def test_browser_shows_the_tree_the_selected_detail_and_interrupts_a_running_agent(self):
-        app = MinimalTui(Host(self.core))
-        async with app.run_test() as pilot:
-            app.query_one("#prompt", Composer).set_text("/agents")
-            await pilot.press("enter")
-            await self.wait_until(pilot, lambda: type(app.screen).__name__ == "AgentsScreen")
-            screen = app.screen
-            options = screen.query_one(OptionList)
-            await self.wait_until(pilot, lambda: options.option_count == 3 and screen.selected == "main")
-            self.assertEqual([options.get_option_at_index(i).id for i in range(3)][0], "main")
-            self.assertIn("main reply", screen.shown)
-
-            await pilot.press("down", "down")
-            await self.wait_until(pilot, lambda: screen.selected == self.worker.id)
-            self.assertIn("long task", screen.shown)
-            self.assertIn("running", screen.shown)
-
-            await pilot.press("c")
-            await self.wait_until(pilot, self.worker.cancel.is_set)
-
-            await pilot.press("up")  # the finished helper: nothing to interrupt
-            await self.wait_until(pilot, lambda: screen.selected != self.worker.id)
-            self.assertIn("look around", screen.shown)
-            self.assertIn("child reply", screen.shown)
-            await pilot.press("escape")
-            await self.wait_until(pilot, self.idle(app))
-            self.assertEqual(type(app.screen).__name__, "Screen")
-
-    async def test_closing_with_no_interaction_returns_the_prompt(self):
-        app = MinimalTui(Host(self.core))
-        async with app.run_test() as pilot:
-            app.query_one("#prompt", Composer).set_text("/agents")
-            await pilot.press("enter")
-            await self.wait_until(pilot, lambda: type(app.screen).__name__ == "AgentsScreen")
-            await pilot.press("c")  # on main: it is not running, so nothing is interrupted
-            self.assertFalse(self.core.cancelled.is_set())
-            await pilot.press("q")
-            await self.wait_until(pilot, self.idle(app))
+        helper = props["rows"][1]["id"]
+        act(ctx, {"select": helper})
+        self.assertIn("child reply", render(ctx).props["props"]["detail"])
+        act(ctx, {"cancel": helper})
+        self.assertEqual(["info", "warning"], [kind for kind, _ in self.notices])
+        self.assertIn("nothing to interrupt", self.notices[1][1])
+        act(ctx, {"cancel": "gone"})

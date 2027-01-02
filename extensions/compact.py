@@ -24,7 +24,7 @@ import sys
 
 from minimal.api import REASONING_EFFORTS, TurnInterrupted
 
-__version__ = "2.5"
+__version__ = "2.6"
 __api__ = "2.4"
 __tags__ = ["context", "workflow"]
 
@@ -158,16 +158,26 @@ def _summarise(ctx, messages, settings=DEFAULTS):
     return _request(ctx, [*messages[:-1], {**last, "content": content}], settings)
 
 
+def _asks(message):
+    """Whether ``message`` starts a turn: the user's words, maybe with pictures, not the results of tool calls."""
+    content = message["content"]
+    return message["role"] == "user" and (isinstance(content, str) or all(b["type"] != "tool_result" for b in content))
+
+
+def _is_summary(message):
+    return isinstance(message["content"], str) and message["content"].startswith(SUMMARY_PREFIX)
+
+
 def _kept(messages, keep_last):
     """The last ``keep_last`` exchanges as ``user``/``assistant`` messages: your prompt and the text of the final answer.
 
     Earlier summaries (a session that was compacted before) are not kept again, and an exchange whose
     last message is not an answer with text is left out.
     """
-    starts = [i for i, m in enumerate(messages) if m["role"] == "user" and isinstance(m["content"], str)]
+    starts = [i for i, m in enumerate(messages) if _asks(m)]
     ends = {start: end for start, end in zip(starts, [*starts[1:], len(messages)])}
     kept = []
-    window = [i for i in starts if not messages[i]["content"].startswith(SUMMARY_PREFIX)][-keep_last:] if keep_last else []
+    window = [i for i in starts if not _is_summary(messages[i])][-keep_last:] if keep_last else []
     for start in window:
         final = messages[ends[start] - 1]
         content = final["content"]
@@ -194,8 +204,7 @@ def compact(ctx, settings=DEFAULTS):
         TurnInterrupted: if the user interrupts before the session is switched; nothing is saved or changed then.
     """
     messages = ctx.messages
-    asked = [i for i, m in enumerate(messages) if m["role"] == "user" and isinstance(m["content"], str)]
-    if not asked or messages[-1]["role"] != "assistant":
+    if not any(map(_asks, messages)) or messages[-1]["role"] != "assistant":
         raise ValueError("nothing to compact")
 
     ctx.check_cancelled()
@@ -254,7 +263,7 @@ def register(minimal):
             event["nested"]
             or len(messages) < 4
             or messages[-1]["role"] != "user"
-            or isinstance(messages[-1]["content"], str)  # the turn's first request: turn_end covers it
+            or _asks(messages[-1])  # the turn's first request: turn_end covers it
         ):
             return None
         ctx = event["ctx"]

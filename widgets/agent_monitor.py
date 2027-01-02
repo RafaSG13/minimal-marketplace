@@ -31,7 +31,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-__version__ = "2.0"
+__version__ = "2.1"
 __api__ = "2.4"
 __tags__ = ["agents", "ui", "diagnostics"]
 
@@ -356,7 +356,9 @@ def turn_calls(messages: list[dict], live: dict[str, bool]) -> list[list[tuple[s
     turns: list[list[tuple[str, str]]] = []
     for message in messages:
         content = message.get("content")
-        if message.get("role") == "user" and isinstance(content, str):
+        if message.get("role") == "user" and (
+            isinstance(content, str) or not any(b.get("type") == "tool_result" for b in content or [])
+        ):
             turns.append([])
         elif message.get("role") == "assistant" and isinstance(content, list):
             for block in content:
